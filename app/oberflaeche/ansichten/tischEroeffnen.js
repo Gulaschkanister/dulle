@@ -7,7 +7,9 @@ import { h } from "../dom.js";
 import { qrCode, scanne } from "../qr.js";
 import { abweichungenText, merkeProfil, regelnWahlBlatt, zuletztGenutzt } from "../regeln.js";
 import { kommtSelbst } from "./spieltisch.js";
-import { antwortUebernehmen, einladen, eroeffne, eroeffneFuerAbend, mitEchtenKartenWeiter, raumOffen, schliesseTisch, tisch, tischLink } from "../tisch.js";
+import { appVersion, gastgeberVerbindung } from "../tisch.js";
+import { detailsBlock, jaNein } from "../verbindungsHilfe.js";
+import { antwortUebernehmen, direktFehlerBeimGastgeber, einladen, eroeffne, eroeffneFuerAbend, mitEchtenKartenWeiter, ohneTurnNachUebernahme, raumOffen, schliesseTisch, tisch, tischLink, turnEingetragen } from "../tisch.js";
 import { vollbildAn, vollbildSinnvoll } from "../vollbild.js";
 const ICH = (rundeId) => `dulle.ich.${rundeId}`;
 /** Spec 030: zuletzt gewählter Weg zum Einladen. */
@@ -70,8 +72,10 @@ function linkKarte(app, hauptsache) {
     return h("section", { class: "karte einladung", "aria-label": "Einladungslink" }, h("strong", {}, "Ein Link für alle"), h("button", { class: hauptsache ? "knopf haupt" : "knopf", "data-fokus": "link-teilen", onclick: () => void teileLink(app, link) }, "Link teilen"), 
     // Der Link steht sofort fest; wer früh scannt, wartet beim Beitreten kurz, bis der Tisch im Internet erreichbar ist.
     link ? [qrPlatzhalter(link, "QR-Code mit dem Einladungslink"),
-        h("p", { class: "leise", style: "margin: 0; text-align: center" }, "Am Tisch: mit der Kamera scannen, fertig.")] : null, h("details", {}, h("summary", {}, "Link als Text"), h("textarea", { readonly: true, rows: 3, id: "tisch-link", "aria-label": "Einladungslink" }, link)), h("p", { class: "leise", style: "margin: 0", role: "status", "data-raum": offen ? "offen" : "zu" }, offen ? "Wer den Link antippt, kommt direkt an den Tisch. Der Link ist nur für eure Runde: Wer ihn hat, kann sich dazusetzen."
-        : navigator.onLine ? "Der Tisch wird im Internet erreichbar gemacht …" : "Ohne Internet geht nur der QR-Tausch."), zaeh || !navigator.onLine ? h("div", { class: "hinweis info", role: "note", "data-link-zaeh": "" }, h("span", { style: "flex-grow: 1" }, "Klappt es über das Internet nicht? Im selben WLAN geht es auch ohne."), h("button", { class: "knopf", "data-fokus": "weg-ohne-internet", onclick: () => { schreibeLokal(WEG, "qr"); app.zeichne(); } }, "Ohne Internet (QR)")) : null);
+        h("p", { class: "leise", style: "margin: 0; text-align: center" }, "Am Tisch: mit der Kamera scannen oder in Dulle „Einladung scannen“.")] : null, h("details", {}, h("summary", {}, "Link als Text"), h("textarea", { readonly: true, rows: 3, id: "tisch-link", "aria-label": "Einladungslink" }, link)), h("p", { class: "leise", style: "margin: 0", role: "status", "data-raum": offen ? "offen" : "zu", "data-mit-turn": gastgeberVerbindung().mitTurn ? "ja" : "nein" }, offen ? "Wer den Link antippt, kommt direkt an den Tisch. Wer ihn hat, kann sich dazusetzen. Gib ihn nur an eure Runde."
+        : navigator.onLine ? "Der Tisch wird im Internet erreichbar gemacht …" : "Ohne Internet geht nur der QR-Tausch."), 
+    // Spec 021 D: Schläft das Handy des Gastgebers, ist der Raum weg.
+    offen ? h("p", { class: "hinweis info", role: "note", style: "margin: 0", "data-wach-hinweis": "" }, "Nach dem Teilen zurück hierher und die App offen lassen, bis alle sitzen. Ist sie im Hintergrund oder der Bildschirm aus, kommen die anderen nicht an den Tisch.") : null, zaeh || !navigator.onLine ? h("div", { class: "hinweis info", role: "note", "data-link-zaeh": "" }, h("span", { style: "flex-grow: 1" }, "Klappt es über das Internet nicht? Im selben WLAN geht es auch ohne."), h("button", { class: "knopf", "data-fokus": "weg-ohne-internet", onclick: () => { schreibeLokal(WEG, "qr"); app.zeichne(); } }, "Ohne Internet (QR)")) : null);
 }
 /** Spec 016: Was fehlt bis zum Start, statt nur „Starten, sobald alle vier sitzen“. */
 function startText(frei, waehlen = 0, perLink = false) {
@@ -85,12 +89,16 @@ export function tischEroeffnen(app, teile) {
     const r = app.runde(teile[1] ?? "");
     if (!r)
         return h("div", { class: "seite" }, kopf("Runde nicht gefunden", null));
+    // Spec 026: Wizard gibt es nur als Schreiber; Doppelkopf-Wege einer Wizard-Runde führen zur Runde.
+    if (r.spiel === "wizard") {
+        return h("div", { class: "seite" }, kopf("Hier wird Wizard gespielt", r.name), h("p", { class: "leise" }, "Wizard spielt ihr mit echten Karten, Dulle schreibt mit. Live am Handy gibt es nur Doppelkopf."), h("a", { class: "knopf haupt", href: `#/runde/${r.id}` }, "Zur Runde"));
+    }
     const t = tisch();
     // Spec 016: `#/runde/<id>/am-handy/<abend>` eröffnet den Tisch für einen offenen Abend (Plätze und Regeln stehen schon).
     const abend = teile[3] ? r.sitzungen[teile[3]] : undefined;
     // ---------- Schritt 1 für einen offenen Abend: nur noch, wer du bist ----------
     if (abend && (!t?.gastgeber || t.gastgeber.sitzungId !== abend.id)) {
-        if (abend.abgeschlossen || abend.schreibendesGeraet !== app.geraet) {
+        if (abend.abgeschlossen || !app.istHier(abend.schreibendesGeraet, r.id)) {
             return h("div", { class: "seite" }, kopf("Live spielen", `#/abend/${abend.id}`), h("p", {}, "Diesen Abend schreibt ein anderes Gerät oder er ist abgeschlossen. Live weiterspielen geht nur dort."));
         }
         const menschen = abend.plaetze.flatMap((p) => (p.art === "mensch" ? [p.spielerId] : []));
@@ -175,7 +183,7 @@ export function tischEroeffnen(app, teile) {
             return h("section", { class: "karte" }, h("strong", {}, `Einladung für Platz ${p}`), e.fehler ? h("p", { class: "hinweis fehler" }, e.fehler) : h("p", { class: "leise" }, "Verbindungsangebot wird erstellt …"));
         return h("section", { class: "karte einladung", "aria-label": `Einladung für Platz ${p}` }, h("strong", {}, `Einladung für Platz ${p}${sitz.spielerId ? ` (${name(sitz.spielerId)})` : ""}`), e.annehmen ? [
             qrPlatzhalter(e.link, `QR-Code mit der Einladung für Platz ${p}`),
-            h("p", { class: "leise", style: "margin: 0; text-align: center" }, "Mitspieler scannt diesen Code mit der Kamera-App und zeigt dir dann seinen Antwort-Code."),
+            h("p", { class: "leise", style: "margin: 0; text-align: center" }, "Mitspieler scannt diese Einladung mit der Kamera oder in Dulle („Einladung scannen“) und zeigt dir dann seinen Antwort-Code."),
             h("button", {
                 class: "knopf haupt", "data-fokus": `scannen-${p}`,
                 onclick: async () => {
@@ -189,9 +197,11 @@ export function tischEroeffnen(app, teile) {
     };
     return h("div", { class: "seite" }, filzkopf(`${name(z.plaetze[z.eigenerPlatz - 1]?.spielerId ?? null) ?? "Dein"}s Tisch`, `${r.name} · Mitspieler einladen`, {
         rechts: h("a", { class: "knopf", href: `#/runde/${r.id}` }, "Zur Runde"),
-    }), meldung(app), h("div", { class: "segment", role: "group", "aria-label": "Einladen" }, [["link", "Per Link (Internet)"], ["qr", "Ohne Internet (QR)"]].map(([id, text]) => h("button", {
+    }), meldung(app), verbindungsHinweise(app), h("div", { class: "segment", role: "group", "aria-label": "Einladen" }, [["link", "Per Link (Internet)"], ["qr", "Ohne Internet (QR)"]].map(([id, text]) => h("button", {
         "aria-pressed": String(weg === id), "data-fokus": `weg-${id}`, onclick: () => { schreibeLokal(WEG, id); app.zeichne(); },
     }, text))), weg === "link" ? linkKarte(app, !bereit && !laeuft) : null, h("section", { class: "plaetze", "aria-label": "Plätze am Tisch" }, PLAETZE.map(platzZeile)), 
+    // Spec 021 G4: Hinweise an den Gastgeber (z. B. „12 Einträge von Ben übernommen“) stehen hier, bis gespielt wird.
+    t?.client?.hinweis ? h("p", { class: "hinweis info", role: "status", style: "margin: 0", "data-gastgeber-hinweis": "" }, t.client.hinweis) : null, 
     // Mehrere weg (z. B. nach eigenem Neuladen): alle Einladungen auf einmal, die QR-Codes stehen untereinander.
     wegListe.filter((p) => !t.einladungen.get(p)?.annehmen).length > 1
         ? h("button", { class: "knopf", "data-fokus": "alle-zurueckholen", onclick: () => { for (const p of wegListe)
@@ -229,5 +239,30 @@ export function tischEroeffnen(app, teile) {
                 else
                     app.geheZu("/tisch"); },
             }, bereit ? "Spiel starten" : startText(PLAETZE.filter((p) => p !== z.eigenerPlatz && !g.verbunden(p)).length, PLAETZE.filter((p) => g.verbunden(p) && !z.plaetze[p - 1].spielerId).length, weg === "link")));
+}
+/** Spec 019 B und F: Gast kam nicht durch (direkte Verbindung gescheitert); neues Gastgeber-Gerät ohne TURN. */
+function verbindungsHinweise(app) {
+    const zuTurn = (pruefen) => h("a", { class: "knopf", href: "#/einstellungen/verbindung", "data-fokus": "turn-eintragen" }, pruefen ? "TURN-Eintrag prüfen" : "TURN eintragen");
+    const liste = [];
+    const fehler = direktFehlerBeimGastgeber();
+    if (fehler) {
+        const wer = fehler.anzahl === 1 ? "Jemand hat den Link geöffnet, kam aber nicht durch" : `${fehler.anzahl}-mal hat jemand den Link geöffnet und kam nicht durch`;
+        const meldung = fehler.mitTurn
+            ? `${wer}: Eure Netze lassen keine direkte Verbindung zu, auch nicht über deinen TURN-Server. Prüfe den Eintrag.`
+            : `${wer}: Eure Netze lassen keine direkte Verbindung zu. Abhilfe: einen TURN-Server eintragen. Für heute Abend: alle ins selbe WLAN oder über einen Handy-Hotspot.`;
+        const v = gastgeberVerbindung();
+        liste.push(h("div", { class: "hinweis fehler untereinander", role: "alert", "data-direkt-fehler": "" }, h("span", { style: "flex-grow: 1" }, meldung), zuTurn(fehler.mitTurn)));
+        liste.push(detailsBlock(app, "Gastgeber", meldung, [
+            ["Vermittler verbunden", v.vermittler ? `${v.vermittler.verbunden} von ${v.vermittler.gesamt}` : "unbekannt"],
+            ["Nicht durchgekommen", String(v.fehlschlaege)],
+            ["TURN-Server auf diesem Handy", jaNein(turnEingetragen())],
+            ["Tisch mit TURN-Server geöffnet", jaNein(v.mitTurn)],
+            ["App-Version", appVersion() ?? "unbekannt"],
+        ]));
+    }
+    if (ohneTurnNachUebernahme()) {
+        liste.push(h("div", { class: "hinweis info untereinander", role: "note", "data-ohne-turn": "" }, h("span", { style: "flex-grow: 1" }, "Auf diesem Handy ist kein TURN-Server eingetragen. Wer in einem anderen Netz sitzt, kommt nach einer Trennung vielleicht nicht zurück."), zuTurn(false)));
+    }
+    return liste;
 }
 //# sourceMappingURL=tischEroeffnen.js.map

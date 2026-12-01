@@ -89,7 +89,7 @@ export function eintragen(app, teile) {
     const c = tisch()?.client;
     const ti = c?.tisch;
     const live = !!c && !!ti && ti.sitzungId === s.id && c.verbunden && !ti.schreiberWeiter;
-    if (s.abgeschlossen || (korrigiereNr && !original) || (!live && s.schreibendesGeraet !== app.geraet) || (live && original?.daten.eingabe === "direkt")) {
+    if (s.abgeschlossen || (korrigiereNr && !original) || (!live && !app.istHier(s.schreibendesGeraet, r.id)) || (live && original?.daten.eingabe === "direkt")) {
         queueMicrotask(() => app.geheZu(`/abend/${s.id}`));
         return h("div", { class: "seite" });
     }
@@ -149,7 +149,7 @@ export function eintragen(app, teile) {
         const e = spielAusEintrag(eingabe, ort);
         if (e.ok) {
             daten = e.daten;
-            titel = solo ? `${hochzeit ? "Hochzeit allein" : "Solo"} ${entwurf.soloGewonnen ? "gewonnen" : "verloren"}` : `${entwurf.gewinner.map((g) => spielerName(r, g)).join(" und ")} gewinnen`;
+            titel = solo ? `${hochzeit ? "Hochzeit ohne Partner" : "Solo"} ${entwurf.soloGewonnen ? "gewonnen" : "verloren"}` : `${entwurf.gewinner.map((g) => spielerName(r, g)).join(" und ")} gewinnen`;
             if (e.daten.praemie)
                 aufschluss = praemieText(e.daten.praemie);
         }

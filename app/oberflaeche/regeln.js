@@ -1,5 +1,5 @@
 // Regelprofile wählen, ansehen und anpassen (Spec 002, Mockup „Regelprofil bearbeiten“).
-import { abweichungenVonDdv, istVorlage, SCHALTER, schalterText, VORLAGEN, UNSERE_RUNDE } from "../kern/profile.js";
+import { abweichungenVonDdv, istVorlage, SCHALTER, schalterText, VORLAGEN, UNSERE_RUNDE, vollstaendig } from "../kern/profile.js";
 import { leseLokal, schreibeLokal } from "./app.js";
 import { h } from "./dom.js";
 const ZULETZT = (rundeId) => `dulle.profil.${rundeId}`;
@@ -29,13 +29,14 @@ export function regelnWahlBlatt(app, runde, aktuell, titel, waehlen) {
 }
 /** Blatt: Profil ansehen und anpassen. Anpassen speichert immer ein eigenes Profil der Runde. */
 export function regelnBearbeitenBlatt(app, runde, quelle, gespeichert) {
-    const schalter = structuredClone(quelle.schalter);
+    // Spec 024: alte Profile mit den Standardwerten neuer Schalter (sonst wäre im Editor nichts gewählt).
+    const schalter = structuredClone(vollstaendig(quelle).schalter);
     let name = istVorlage(quelle) ? `${quelle.name} (angepasst)` : quelle.name;
     const inhalt = h("div", { class: "gruppe" });
     const zeichne = () => {
         const entwurf = { ...quelle, schalter };
         const gruppen = [...new Set(SCHALTER.map((s) => s.gruppe))];
-        inhalt.replaceChildren(h("h2", {}, quelle.name), h("p", { class: "leise", style: "margin: 0" }, abweichungenText(entwurf)), ...gruppen.map((g) => h("section", { class: "gruppe", "aria-label": g }, h("h3", { style: "font-size: 14px; color: var(--ink-muted); margin-top: 8px" }, g), SCHALTER.filter((s) => s.gruppe === g).map((s) => h("div", { class: "gruppe", style: "gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--line)" }, h("div", { class: "zeile" }, h("span", { style: "flex-grow: 1; font-weight: 600" }, s.name), s.wirktImSchreiber ? null : h("span", { class: "leise", style: "font-size: 13px" }, "wirkt im Direktspiel")), s.art === "jaNein"
+        inhalt.replaceChildren(h("h2", {}, quelle.name), h("p", { class: "leise", style: "margin: 0" }, abweichungenText(entwurf)), ...gruppen.map((g) => h("section", { class: "gruppe", "aria-label": g }, h("h3", { style: "font-size: 14px; color: var(--ink-muted); margin-top: 8px" }, g), SCHALTER.filter((s) => s.gruppe === g && (!s.nurWenn || schalter[s.nurWenn] === true)).map((s) => h("div", { class: "gruppe", style: "gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--line)" }, h("div", { class: "zeile" }, h("span", { style: "flex-grow: 1; font-weight: 600" }, s.name), s.wirktImSchreiber ? null : h("span", { class: "leise", style: "font-size: 13px" }, "wirkt im Direktspiel")), s.art === "jaNein"
             ? h("div", { class: "segment", role: "group", "aria-label": s.name }, [true, false].map((w) => h("button", { "aria-pressed": String((schalter[s.schluessel] === true) === w), onclick: () => { schalter[s.schluessel] = w; zeichne(); } }, w ? "ja" : "nein")))
             : s.art === "menge"
                 ? h("div", { class: "chips", role: "group", "aria-label": s.name }, (s.optionen ?? []).map((o) => {

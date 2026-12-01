@@ -1,6 +1,6 @@
 // Spielengine (Spec 008, 014): ein Spiel als reine Zustandsmaschine. Kennt alle Karten; nach außen geht nur sichtFuer().
 // Regeln und Quellen: .claude/skills/doppelkopf-regeln/grundregeln.md, varianten.md. Kein DOM, kein Netz.
-import { ansagenErlaubt, armutErlaubt, armutRegel, hochzeitKlaerung, mitNeunen, neuMischenAbKoenigen, schweinchenAn, soliErlaubt, soloAufspiel, zweiteDulle, } from "../profile.js";
+import { ansagenErlaubt, armutErlaubt, armutMitHochzeit, armutOhneTrumpf, armutRegel, hochzeitKlaerung, mitNeunen, neuMischenAbKoenigen, schweinchenAn, soliErlaubt, soloAufspiel, zweiteDulle, } from "../profile.js";
 import { spielAusRechner } from "../wertung.js";
 import { augen, karte, kartensatz, mische, teile } from "./karten.js";
 import { erlaubteKarten, istTrumpf, sortiereHand, stichGewinner, trumpfZahl } from "./stich.js";
@@ -37,6 +37,11 @@ export function neuesSpiel(profil, plaetze, vorhand, seed, spielNr) {
     if (grenze !== null && haende.some((h) => h.filter((k) => karte(k).wert === "K").length >= grenze)) {
         spiel.phase = "neuGemischt";
         ereignisse.push({ typ: "spielNeuGegeben", daten: { nr: spielNr, grund: `${grenze} Könige` } });
+    }
+    else if (armutErlaubt(profil) && armutOhneTrumpf(profil) === "neuGeben" && haende.some((h) => !h.some((k) => istTrumpf(k)))) {
+        // Spec 024 D (Simon 2026-11-21): Wer gar keinen Trumpf hat, lässt automatisch neu geben, wie bei 5 Königen.
+        spiel.phase = "neuGemischt";
+        ereignisse.push({ typ: "spielNeuGegeben", daten: { nr: spielNr, grund: "kein Trumpf" } });
     }
     return { spiel, ereignisse };
 }
@@ -81,7 +86,10 @@ export function erlaubteAnsagen(s, platz) {
         return [];
     const p = partei(s, platz);
     if (!p)
-        return []; // Spieltyp steht noch nicht fest (Hochzeit vor der Klärung)
+        return []; // Spieltyp steht noch nicht fest (Armut vor dem Tausch)
+    // Spec 024 A: Hochzeit vor der Klärung – niemand sagt an, auch der Hochzeiter nicht (grundregeln.md, Ansagen; Spec 008).
+    if (s.typ === "hochzeit" && s.partner === null && !s.allein)
+        return [];
     const karten = s.haende[platz - 1].length;
     const eigene = hoechsteStufe(s, p);
     const gegner = hoechsteStufe(s, p === "re" ? "kontra" : "re");
@@ -107,13 +115,17 @@ export function moeglicheVorbehalte(s, platz) {
     if (soliErlaubt(s.profil).length > 0)
         arten.push("solo");
     const { grenze: g, fuechse } = armutRegel(s.profil);
-    if (armutErlaubt(s.profil) && trumpfZahl(hand, fuechse) <= g)
+    // Spec 024 D: Mit beiden Kreuz-Damen ist es eine Hochzeit, keine Armut (außer der Schalter erlaubt es).
+    if (armutErlaubt(s.profil) && trumpfZahl(hand, fuechse) <= g && (armutMitHochzeit(s.profil) || !hatBeideAlten(hand)))
         arten.push("armut");
     if (hatBeideAlten(hand))
         arten.push("hochzeit");
     return arten;
 }
 function pruefeVorbehalt(s, platz, a) {
+    // Spec 024 E: „Vorbehalt“ nur mit einem Blatt, das einen erlaubten Vorbehalt hat (sonst hinge das Spiel in vorbehaltArt).
+    if (a.art === "vorbehalt" && moeglicheVorbehalte(s, platz).length === 0)
+        return "Du hast keinen Vorbehalt.";
     if (a.art === "gesund" || a.art === "vorbehalt")
         return "intern";
     if (!moeglicheVorbehalte(s, platz).includes(a.art)) {
@@ -373,6 +385,17 @@ export function offenlegen(s) {
         },
     };
 }
+/**
+ * Spec 024 B: Wer im laufenden Stich gerade vorn liegt – genauso gerechnet wie das Stichende in der Engine, also im letzten
+ * Stich mit der Regel „zweite Dulle schlägt die erste, nicht im letzten Stich“. null, solange keine Karte liegt.
+ */
+export function vornImStich(s, profil) {
+    if (s.stich.length === 0)
+        return null;
+    const letzter = s.stiche.length + 1 === (mitNeunen(profil) ? 12 : 10);
+    const k = s.solo ? { trumpf: s.solo.soloart } : { trumpf: "normal", schweinchen: s.schweinchen !== null };
+    return s.stich[stichGewinner(s.stich.map((g) => g.karte), zweiteDulle(profil), letzter, k)].platz;
+}
 export function sichtFuer(s, ich) {
     const k = kontext(s);
     const stilleFuerMich = s.typ === "stilleHochzeit" && s.hauptspieler === ich;
@@ -412,8 +435,9 @@ export function sichtFuer(s, ich) {
         solo: s.typ === "solo" ? { solist: s.hauptspieler, soloart: s.soloart } : null,
         armut: a ? {
             armer: s.hauptspieler, partner: s.partner, anzahl: a.abgegeben.length, gefragt: [...a.gefragt],
-            // Abgegebene Trümpfe und Rückgabe sieht nur der Arme; der Partner hat die Trümpfe ohnehin in der Hand.
+            // Abgegebene Trümpfe und Rückgabe sieht nur der Arme; der Partner weiß, was er zurückgegeben hat (Spec 024 E).
             ...(ich === s.hauptspieler ? { abgegeben: [...a.abgegeben], zurueck: [...a.zurueck] } : {}),
+            ...(ich === s.partner && ich !== s.hauptspieler ? { zurueck: [...a.zurueck] } : {}),
         } : null,
         schweinchen: schweinchenOffen ? s.schweinchen : null,
         eigenePartei,

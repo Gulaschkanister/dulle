@@ -26,11 +26,16 @@ export async function qrCode(text, beschriftung) {
     box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
     return box;
 }
-/** Kamera öffnen und den ersten QR-Code melden. Liefert eine Stopp-Funktion. */
+/**
+ * Kamera öffnen und QR-Codes melden. Liefert eine Stopp-Funktion. Gibt `gefunden` `false` zurück, war der Code nicht der
+ * gesuchte: Dann läuft dieselbe Kamera weiter (kein Neustart, keine neue Frage nach der Erlaubnis), und derselbe Text wird
+ * nicht noch einmal gemeldet (Spec 031). Sonst geht die Kamera aus.
+ */
 export async function scanne(ziel, gefunden, fehler) {
     const video = h("video", { playsinline: true, muted: true, autoplay: true, class: "scanner" });
     ziel.replaceChildren(video);
     let laeuft = true;
+    let abgelehnt = null;
     let strom = null;
     const stopp = () => { laeuft = false; strom?.getTracks().forEach((t) => t.stop()); ziel.replaceChildren(); };
     try {
@@ -38,7 +43,12 @@ export async function scanne(ziel, gefunden, fehler) {
     }
     catch {
         stopp();
-        fehler("Die Kamera ist nicht verfügbar. Erlaube den Zugriff oder füge den Code als Text ein.");
+        fehler("Die Kamera ist nicht verfügbar oder nicht erlaubt.");
+        return stopp;
+    }
+    // Wurde inzwischen abgebrochen (z. B. während der Frage nach der Erlaubnis), Kamera gleich wieder aus.
+    if (!laeuft || !ziel.isConnected) {
+        stopp();
         return stopp;
     }
     video.srcObject = strom;
@@ -51,6 +61,11 @@ export async function scanne(ziel, gefunden, fehler) {
     const runde = async () => {
         if (!laeuft)
             return;
+        // Spec 031: Ist die Kamera-Ansicht nicht mehr auf der Seite (Blatt geschlossen, Seite gewechselt), Kamera aus.
+        if (!video.isConnected) {
+            stopp();
+            return;
+        }
         if (video.readyState >= 2) {
             let text = null;
             try {
@@ -64,10 +79,13 @@ export async function scanne(ziel, gefunden, fehler) {
                 }
             }
             catch { /* nächster Versuch */ }
-            if (text) {
-                stopp();
-                gefunden(text);
-                return;
+            if (text && text !== abgelehnt) {
+                if (gefunden(text) === false)
+                    abgelehnt = text;
+                else {
+                    stopp();
+                    return;
+                }
             }
         }
         requestAnimationFrame(() => void runde());

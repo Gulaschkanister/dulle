@@ -1,4 +1,4 @@
-// Abrechnung eines Abends (Spec 003): Endstand, wer zahlt wem, Kennzahlen, Text zum Teilen. Reine Funktionen.
+import { istSoloSpiel } from "./wertung.js";
 /** Endstand absteigend nach Punkten; bei Gleichstand nach `reihenfolge` (z. B. Namen). Gleiche Punkte = gleicher Platz. */
 export function endstand(summen, reihenfolge = () => 0) {
     const liste = Object.entries(summen).sort((a, b) => b[1] - a[1] || reihenfolge(a[0], b[0]));
@@ -41,7 +41,7 @@ export function euro(cent) {
 }
 export function abendInZahlen(s) {
     const gueltig = s.spiele.filter((sp) => !sp.verworfen);
-    const soli = gueltig.filter((sp) => sp.daten.spielart === "solo" || sp.daten.spielart === "stillesSolo");
+    const soli = gueltig.filter((sp) => istSoloSpiel(sp.daten));
     const teuer = gueltig.reduce((m, sp) => {
         const wert = Math.max(...Object.values(sp.daten.punkte).map(Math.abs));
         const bisher = m ? Math.max(...Object.values(m.daten.punkte).map(Math.abs)) : -1;

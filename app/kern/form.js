@@ -214,7 +214,7 @@ function spiel(daten) {
 }
 // ---------- Prüfer je Typ ----------
 const PRUEFER = {
-    rundeAngelegt: (d) => text(d, "name", 1, 40),
+    rundeAngelegt: (d) => [...text(d, "name", 1, 40), ...optional(d, "spiel", () => (d["spiel"] === "doppelkopf" || d["spiel"] === "wizard" ? [] : ["spiel: muss doppelkopf oder wizard sein"]))],
     rundeUmbenannt: (d) => text(d, "name", 1, 40),
     spielerAngelegt: (d) => [...id(d, "spielerId"), ...text(d, "name", 1, 24)],
     spielerUmbenannt: (d) => [...id(d, "spielerId"), ...text(d, "name", 1, 24)],
@@ -307,7 +307,8 @@ const PRUEFER = {
             fehler.push("nach: der Ersatz muss ein anderer Spieler sein");
         return fehler;
     },
-    gastgeberGewechselt: (d) => [...text(d, "von", 1, 80), ...text(d, "nach", 1, 80), ...wahrheitswert(d, "geplant")],
+    gastgeberGewechselt: (d) => [...text(d, "von", 1, 80), ...text(d, "nach", 1, 80), ...wahrheitswert(d, "geplant"),
+        ...(d["nummer"] === undefined || (Number.isInteger(d["nummer"]) && d["nummer"] >= 1 && d["nummer"] < 1_000_000) ? [] : ["nummer: ganze Zahl ab 1"])],
     entscheidung: (d) => [
         ...text(d, "spielerId", 1, 80), ...ganzzahl(d, "platz", 1, 4),
         ...(d["frage"] === "platzVerwaist" ? [] : ["frage: nur platzVerwaist ist bekannt"]),
@@ -317,6 +318,19 @@ const PRUEFER = {
     kiUebernimmt: (d) => [...ganzzahl(d, "platz", 1, 4), ...text(d, "fuer", 1, 80), ...ganzzahl(d, "spielNr", 1),
         ...(d["ki"] === undefined || d["ki"] === "gut" || d["ki"] === "notfall" ? [] : ["ki: muss gut oder notfall sein"])],
     kiGibtAb: (d) => [...ganzzahl(d, "platz", 1, 4), ...text(d, "an", 1, 80), ...ganzzahl(d, "spielNr", 1), ...ganzzahl(d, "stich", 0, 12)],
+    wizardPartieBegonnen: (d) => {
+        const fehler = [...datumFeld(d)];
+        const sp = d["spieler"];
+        if (!Array.isArray(sp) || sp.length < 3 || sp.length > 6)
+            return [...fehler, "spieler: 3 bis 6 Spieler"];
+        fehler.push(...idListe(sp, "spieler"));
+        fehler.push(...ganzzahl(d, "ersterGeber", 0, sp.length - 1));
+        return fehler;
+    },
+    wizardAngesagt: (d) => [...ganzzahl(d, "nr", 1, 20), ...zahlenJeSpieler(d, "ansagen"),
+        ...(istObjekt(d["ansagen"]) && Number.isInteger(d["nr"]) && Object.values(d["ansagen"]).some((x) => typeof x === "number" && x > d["nr"]) ? [`ansagen: höchstens ${String(d["nr"])} in Runde ${String(d["nr"])}`] : [])],
+    wizardRunde,
+    wizardRundeKorrigiert: wizardRunde,
     armutAntwort: (d) => [...ganzzahl(d, "spielNr", 1), ...ganzzahl(d, "platz", 1, 4), ...wahrheitswert(d, "nimmt")],
     armutGetauscht: (d) => {
         const fehler = [...ganzzahl(d, "spielNr", 1), ...ganzzahl(d, "armer", 1, 4), ...ganzzahl(d, "partner", 1, 4), ...ganzzahl(d, "anzahl", 0, 3)];
@@ -325,6 +339,41 @@ const PRUEFER = {
         return fehler;
     },
 };
+// ---------- Wizard (Spec 026) ----------
+function datumFeld(d) {
+    const datum = d["datum"];
+    return typeof datum !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(datum) || Number.isNaN(Date.parse(`${datum}T00:00:00Z`))
+        ? ["datum: muss ein Tag im Format JJJJ-MM-TT sein"] : [];
+}
+/** Zahlen je Spieler: 3–6 Einträge, ganze Zahlen 0–20 (höchstens 20 Karten je Runde). */
+function zahlenJeSpieler(d, feld) {
+    const w = d[feld];
+    if (!istObjekt(w))
+        return [`${feld}: fehlt`];
+    const eintraege = Object.entries(w);
+    if (eintraege.length < 3 || eintraege.length > 6)
+        return [`${feld}: braucht 3 bis 6 Spieler`];
+    if (!eintraege.every(([k, v]) => k.length > 0 && k.length <= 80 && typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 20)) {
+        return [`${feld}: je Spieler eine ganze Zahl von 0 bis 20`];
+    }
+    return [];
+}
+function wizardRunde(d) {
+    const fehler = [...ganzzahl(d, "nr", 1, 20), ...text(d, "geber", 1, 80), ...zahlenJeSpieler(d, "ansagen"), ...zahlenJeSpieler(d, "stiche")];
+    if (fehler.length > 0)
+        return fehler;
+    const a = Object.keys(d["ansagen"]).sort().join();
+    if (a !== Object.keys(d["stiche"]).sort().join())
+        fehler.push("stiche: gehören zu denselben Spielern wie die Ansagen");
+    const nr = d["nr"];
+    const werte = [...Object.values(d["ansagen"]), ...Object.values(d["stiche"])];
+    if (werte.some((x) => x > nr))
+        fehler.push(`ansagen/stiche: höchstens ${nr} in Runde ${nr}`);
+    const summe = Object.values(d["stiche"]).reduce((x, y) => x + y, 0);
+    if (summe !== nr)
+        fehler.push(`stiche: ergeben zusammen ${nr}, nicht ${summe}`);
+    return fehler;
+}
 function kartenId(wert, feld) {
     return typeof wert === "string" && /^(kreuz|pik|herz|karo)-(A|10|K|D|B|9)-(a|b)$/.test(wert) ? [] : [`${feld}: keine gültige Karte`];
 }

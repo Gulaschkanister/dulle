@@ -1,5 +1,6 @@
 // Spielblock (Mockup „Schreiber · Spielblock“): eine Zeile pro Spiel mit laufenden Summen.
 import { platzSchluessel } from "../../kern/typen.js";
+import { istSoloSpiel } from "../../kern/wertung.js";
 import { bewegungMs, filzkopf, homeHinweis, kopf, kurzNamen, meldung, spielerName, zaehleHoch } from "../bausteine.js";
 import { datumKurz, h, punkteText } from "../dom.js";
 import { merkeProfil, regelnWahlBlatt } from "../regeln.js";
@@ -9,13 +10,13 @@ import { tisch } from "../tisch.js";
  * Spec 016: Wer schreibt diesen Abend gerade? Läuft auf diesem Gerät ein Tisch für ihn, schreibt dessen Gastgeber
  * (auch eingetragene Spiele). Sonst schreibt nur das Gerät, auf dem der Abend begonnen oder zuletzt übernommen wurde.
  */
-function wege(app, s) {
+function wege(app, s, rundeId) {
     const c = tisch()?.client;
     const ti = c?.tisch;
     const amTisch = !!ti && ti.sitzungId === s.id && !ti.schreiberWeiter;
     return {
         amTisch, ti: amTisch ? ti : null, c: amTisch ? c : null,
-        schreibtHier: !amTisch && s.schreibendesGeraet === app.geraet,
+        schreibtHier: !amTisch && app.istHier(s.schreibendesGeraet, rundeId),
         // Mit KI am Tisch spielen keine echten Karten: kein Eintragen.
         mitKi: s.kiPlatz || s.plaetze.some((p) => p.art === "ki"),
     };
@@ -53,7 +54,7 @@ export function spielblock(app, teile) {
     const vorhandName = spielerName(r, platzSchluessel(s.plaetze.find((p) => p.platz === s.naechsteVorhand) ?? s.plaetze[0]));
     const letzteGueltige = [...s.spiele].reverse().find((sp) => !sp.verworfen)?.nr;
     const gemischt = s.spiele.some((sp) => sp.daten.eingabe === "direkt") && s.spiele.some((sp) => sp.daten.eingabe !== "direkt");
-    const w = wege(app, s);
+    const w = wege(app, s, r.id);
     const zeilen = s.spiele.map((spiel) => {
         if (!spiel.verworfen) {
             for (const [id, p] of Object.entries(spiel.daten.punkte))
@@ -63,7 +64,7 @@ export function spielblock(app, teile) {
         }
         const d = spiel.daten;
         const eingetragen = gemischt && d.eingabe !== "direkt";
-        const kennung = `${d.spielart === "solo" || d.spielart === "stillesSolo" ? " S" : ""}${d.praemie ? " H" : ""}${d.bock > 1 ? " B" : ""}${eingetragen ? " E" : ""}`;
+        const kennung = `${istSoloSpiel(d) ? " S" : ""}${d.praemie ? " H" : ""}${d.bock > 1 ? " B" : ""}${eingetragen ? " E" : ""}`;
         const klassen = ["block-zeile", spiel.verworfen ? "verworfen" : "", spiel.nr === letzteGueltige ? "zuletzt" : "", spiel.nr === neuNr ? "neu" : ""];
         return h("button", {
             class: klassen.filter(Boolean).join(" "),
@@ -111,7 +112,7 @@ export function spielblock(app, teile) {
     // Fußleiste bleibt unten im Daumenbereich, auch an langen Abenden mit vielen Zeilen.
     h("div", { class: "fussleiste" }, abgeschlossen
         ? [
-            s.schreibendesGeraet === app.geraet
+            app.istHier(s.schreibendesGeraet, r.id)
                 ? h("button", { class: "knopf haupt", "data-fokus": "wiederaufnehmen", onclick: () => void app.speichere("sitzungWiederaufgenommen", {}, { runde: r.id, sitzung: s.id }) }, "Abend wieder aufnehmen") : null,
             h("a", { class: "knopf", href: `#/runde/${r.id}` }, "Zur Runde"),
         ]
@@ -138,13 +139,13 @@ export function spielblock(app, teile) {
 }
 function spielDetail(app, r, s, spiel) {
     const d = spiel.daten;
-    const w = wege(app, s);
+    const w = wege(app, s, r.id);
     // Korrigieren: hier, wenn dieses Gerät schreibt; am Tisch nur eingetragene Spiele (über den Gastgeber, Spec 016).
     const korrigierbar = !s.abgeschlossen && (w.schreibtHier || (w.amTisch && d.eingabe !== "direkt" && w.ti.eintragenMoeglich));
-    const solo = d.spielart === "solo" || d.spielart === "stillesSolo";
+    const solo = istSoloSpiel(d);
     const partei = d.re && !solo ? (d.re.every((x) => d.gewinner.includes(x)) ? "Re" : "Kontra") : null;
     return h("div", { class: "gruppe" }, h("h2", {}, `Spiel ${spiel.nr}${spiel.verworfen ? " (verworfen)" : ""}${spiel.korrigiert ? " · korrigiert" : ""}`), h("p", { style: "margin: 0" }, solo
-        ? `Solo von ${spielerName(r, d.re?.[0] ?? "")}, ${d.gewinner.includes(d.re?.[0] ?? "") ? "gewonnen" : "verloren"}`
+        ? `${d.spielart === "hochzeit" ? "Hochzeit ohne Partner (Solo)" : "Solo"} von ${spielerName(r, d.re?.[0] ?? "")}, ${d.gewinner.includes(d.re?.[0] ?? "") ? "gewonnen" : "verloren"}`
         : `Gewonnen: ${d.gewinner.map((g) => spielerName(r, g)).join(" und ") || "niemand"}${partei ? ` (${partei})` : ""}`, ` · Wert ${d.wert}`), d.praemie ? h("p", { style: "margin: 0" }, `Hochzeitsprämie: ${Object.entries(d.praemie).map(([id, p]) => `${spielerName(r, id)} +${p}`).join(", ")}`) : null, h("div", { class: "verteilung" }, Object.entries(d.punkte).map(([id, p]) => h("div", {}, h("span", { class: "name", title: spielerName(r, id) }, kurzNamen(r, Object.keys(d.punkte))[id]), h("span", { class: "wert" }, punkteText(p, true))))), s.abgeschlossen ? h("p", { class: "leise" }, "Der Abend ist abgeschlossen. Nimm ihn wieder auf, um etwas zu ändern.") : [
         korrigierbar ? h("a", { class: "knopf haupt", href: `#/abend/${s.id}/eintragen/${spiel.nr}`, onclick: () => app.zeigeBlatt(null) }, "Korrigieren") : null,
         !w.schreibtHier ? null : h("button", {
@@ -158,7 +159,7 @@ function spielDetail(app, r, s, spiel) {
 }
 function menue(app, r, s) {
     // Am Tisch (Spec 010) regelt der Gastgeber Schmeißen, Plätze und Regeln; schreibt ein anderes Gerät, gibt es hier nur den Stand.
-    const w = wege(app, s);
+    const w = wege(app, s, r.id);
     if (s.abgeschlossen || !w.schreibtHier || w.mitKi) {
         return h("div", { class: "gruppe" }, h("h2", {}, "Menü"), w.amTisch ? h("a", { class: "knopf", href: "#/tisch" }, "Zurück an den Tisch") : null, !s.abgeschlossen && w.schreibtHier ? h("a", { class: "knopf", href: `#/abend/${s.id}/abrechnung` }, "Abend beenden …") : null, 
         // Nach einer Sicherung auf ein neues Handy: dieses Gerät schreibt den Abend weiter (bewusst im Menü, mit Erklärung).

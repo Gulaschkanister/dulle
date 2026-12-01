@@ -8,9 +8,13 @@ export const SCHALTER = [
     { schluessel: "hochzeitKlaerung", name: "Hochzeit: Partner wird", gruppe: "Vorbehalte", art: "wahl", wirktImSchreiber: false,
         optionen: [{ wert: "fremder", text: "erster Fremder" }, { wert: "fehl", text: "erster Fehl" }, { wert: "trumpf", text: "erster Trumpf" }, { wert: "waehlt", text: "Hochzeiter sagt an" }] },
     { schluessel: "armut", name: "Armut erlaubt", gruppe: "Vorbehalte", art: "jaNein", wirktImSchreiber: true },
-    { schluessel: "armutGrenze", name: "Armut bei höchstens … Trumpf", gruppe: "Vorbehalte", art: "wahl", wirktImSchreiber: false,
+    { schluessel: "armutGrenze", name: "Armut bei höchstens … Trumpf", gruppe: "Vorbehalte", art: "wahl", wirktImSchreiber: false, nurWenn: "armut",
         optionen: [{ wert: 2, text: "2" }, { wert: 3, text: "3" }] },
-    { schluessel: "armutFuechseZaehlen", name: "Armut: Füchse zählen als Trumpf", gruppe: "Vorbehalte", art: "jaNein", wirktImSchreiber: false },
+    { schluessel: "armutFuechseZaehlen", name: "Armut: Füchse zählen als Trumpf", gruppe: "Vorbehalte", art: "jaNein", wirktImSchreiber: false, nurWenn: "armut" },
+    // Spec 024 D (Simon 2026-11-21): Armut ist keine DDV-Regel; beide Fälle sind Tischregeln.
+    { schluessel: "armutMitHochzeit", name: "Armut trotz beider Kreuz-Damen", gruppe: "Vorbehalte", art: "jaNein", wirktImSchreiber: false, nurWenn: "armut" },
+    { schluessel: "armutOhneTrumpf", name: "Armut: wer gar keinen Trumpf hat", gruppe: "Vorbehalte", art: "wahl", wirktImSchreiber: false, nurWenn: "armut",
+        optionen: [{ wert: "neuGeben", text: "neu mischen" }, { wert: "armut", text: "Armut ohne Tausch" }] },
     { schluessel: "soli", name: "Soli", gruppe: "Vorbehalte", art: "menge", wirktImSchreiber: false,
         optionen: [{ wert: "damen", text: "Damen" }, { wert: "buben", text: "Buben" }, { wert: "fleischlos", text: "Fleischlos" }, { wert: "kreuz", text: "Kreuz" }, { wert: "pik", text: "Pik" }, { wert: "herz", text: "Herz" }, { wert: "karo", text: "Karo" }] },
     { schluessel: "soloAufspiel", name: "Im Solo spielt aus", gruppe: "Vorbehalte", art: "wahl", wirktImSchreiber: false,
@@ -33,14 +37,14 @@ const ALLE_SONDERPUNKTE = ["fuchs", "doppelkopf", "karlchen", "gegenDieAlten"];
 export const DDV_TURNIER = {
     id: "ddv-turnier", name: "DDV-Turnier", version: 1,
     schalter: {
-        mitNeunen: true, zweiteDulle: "nie", schweinchen: false, hochzeitKlaerung: "fremder", armut: false, armutGrenze: 3, armutFuechseZaehlen: false,
+        mitNeunen: true, zweiteDulle: "nie", schweinchen: false, hochzeitKlaerung: "fremder", armut: false, armutGrenze: 3, armutFuechseZaehlen: false, armutMitHochzeit: false, armutOhneTrumpf: "neuGeben",
         soli: ["damen", "buben", "fleischlos", "kreuz", "pik", "herz", "karo"], soloAufspiel: "vorhand", schmeissenKoenige: null, pflichtsolo: true,
         ansagenErlaubt: true, sonderpunkte: ALLE_SONDERPUNKTE, bock: false, hochzeitPraemie: null, soloFaktor: 3, punktwert: null,
     },
 };
 export const UNSERE_RUNDE = {
     // Spec 018: angezeigt als „Hausregeln“ (die Kennung bleibt; „Unsere Runde“ stieß mit Rundennamen zusammen).
-    id: "unsere-runde", name: "Hausregeln", version: 4,
+    id: "unsere-runde", name: "Hausregeln", version: 5,
     schalter: { ...DDV_TURNIER.schalter, mitNeunen: false, zweiteDulle: "ausserLetzterStich", hochzeitKlaerung: "waehlt", armut: true, armutGrenze: 2, armutFuechseZaehlen: true, soloAufspiel: "solist", schmeissenKoenige: 5, pflichtsolo: false, hochzeitPraemie: 5 },
 };
 export const KNEIPE_KLASSISCH = {
@@ -111,6 +115,14 @@ export function soliErlaubt(profil) {
 export function soloAufspiel(profil) {
     return profil.schalter["soloAufspiel"] === "solist" ? "solist" : "vorhand";
 }
+/** Spec 024 D: Darf jemand mit beiden Kreuz-Damen Armut ansagen? Ohne Schalter: nein. */
+export function armutMitHochzeit(profil) {
+    return profil.schalter["armutMitHochzeit"] === true;
+}
+/** Spec 024 D: Gar kein Trumpf – neu geben (Standard) oder Armut mit 0 Karten. */
+export function armutOhneTrumpf(profil) {
+    return profil.schalter["armutOhneTrumpf"] === "armut" ? "armut" : "neuGeben";
+}
 /** Armut: höchstens so viele Trumpf, und ob die Füchse mitzählen (Spec 014). */
 export function armutRegel(profil) {
     const g = profil.schalter["armutGrenze"];
@@ -142,10 +154,24 @@ export function abweichungenVonDdv(profil) {
     return SCHALTER.filter((s) => !gleich(normal(s.schluessel, profil.schalter[s.schluessel]), DDV_TURNIER.schalter[s.schluessel]))
         .map((s) => (s.art === "jaNein" ? `${s.name}: ${schalterText(s, profil.schalter[s.schluessel])}` : `${s.name}: ${schalterText(s, profil.schalter[s.schluessel])}`));
 }
-/** Gleicht ältere Schalterformen an (Spec 001: Armut als Objekt). */
+/** Gleicht ältere Schalterformen an (Spec 001: Armut als Objekt; Spec 024: fehlende neue Schlüssel = Standard). */
 function normal(schluessel, wert) {
     if (schluessel === "armut" && typeof wert === "object" && wert !== null)
         return wert.erlaubt === true;
+    if (wert === undefined && schluessel in NEUE_STANDARDS)
+        return NEUE_STANDARDS[schluessel];
     return wert;
+}
+/** Spec 024: Schalter, die nach dem Speichern älterer Profile dazukamen, mit ihren Standardwerten. */
+const NEUE_STANDARDS = { armutMitHochzeit: false, armutOhneTrumpf: "neuGeben" };
+/** Spec 024: Schalter eines (womöglich alten) Profils, ergänzt um fehlende neue Schlüssel – für Anzeige und Regel-Editor. */
+export function vollstaendig(profil) {
+    const schalter = { ...profil.schalter };
+    for (const [k, v] of Object.entries(NEUE_STANDARDS))
+        if (!(k in schalter))
+            schalter[k] = v;
+    if (typeof schalter["armut"] === "object" && schalter["armut"] !== null)
+        schalter["armut"] = schalter["armut"].erlaubt === true;
+    return { ...profil, schalter };
 }
 //# sourceMappingURL=profile.js.map

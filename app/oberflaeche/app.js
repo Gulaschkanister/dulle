@@ -8,7 +8,7 @@ export const RUECKGAENGIG_MS = 5000;
 const AUSSTEHEND = "dulle.ausstehend";
 export class App {
     speicher;
-    geraet;
+    kennung;
     wurzel;
     routen;
     ereignisse = [];
@@ -26,9 +26,11 @@ export class App {
     /** Nur beim allerersten Zeichnen true: Dann springt der Start direkt in einen offenen Abend. */
     ersteAnsicht = true;
     timer;
-    constructor(speicher, geraet, wurzel, routen) {
+    constructor(speicher, 
+    /** Spec 028: Geräte-ID je Runde (und die feste aus früheren Fassungen). */
+    kennung, wurzel, routen) {
         this.speicher = speicher;
-        this.geraet = geraet;
+        this.kennung = kennung;
         this.wurzel = wurzel;
         this.routen = routen;
     }
@@ -68,11 +70,31 @@ export class App {
         }
         return undefined;
     }
+    /** Spec 028: Kennung dieses Geräts in der Runde (für neue Ereignisse und als Gastgeber). */
+    geraetFuer(rundeId) { return this.kennung.fuer(rundeId); }
+    /** Spec 028: Schreibt dieses Gerät mit dieser Kennung (Kennung der Runde oder feste aus alten Ereignissen)? */
+    istHier(geraet, rundeId) { return this.kennung.istHier(geraet, rundeId); }
+    /** Spec 026: Wizard-Partie mit ihrer Runde. */
+    partie(id) {
+        for (const runde of Object.values(this.sicht)) {
+            const partie = runde.wizard[id];
+            if (partie)
+                return { runde, partie };
+        }
+        return undefined;
+    }
+    /** Spec 026: Laufende Wizard-Partie, die dieses Gerät schreibt (die jüngste). */
+    offenePartie(rundeId) {
+        return Object.values(this.sicht)
+            .filter((r) => rundeId === undefined || r.id === rundeId)
+            .flatMap((runde) => Object.values(runde.wizard).filter((p) => !p.beendet && !p.verworfen && this.istHier(p.schreibendesGeraet, runde.id)).map((partie) => ({ runde, partie })))
+            .sort((a, b) => (a.partie.id < b.partie.id ? 1 : -1))[0];
+    }
     /** Offener Abend; mit nurHier nur einer, den dieses Gerät schreibt (Spec 016: genau ein Gerät schreibt). */
     offeneSitzung(rundeId, nurHier = false, ausserRunde) {
         const kandidaten = Object.values(this.sicht)
             .filter((r) => (rundeId === undefined || r.id === rundeId) && r.id !== ausserRunde)
-            .flatMap((runde) => Object.values(runde.sitzungen).filter((s) => !s.abgeschlossen && !s.verworfen && (!nurHier || s.schreibendesGeraet === this.geraet)).map((sitzung) => ({ runde, sitzung })));
+            .flatMap((runde) => Object.values(runde.sitzungen).filter((s) => !s.abgeschlossen && !s.verworfen && (!nurHier || this.istHier(s.schreibendesGeraet, runde.id))).map((sitzung) => ({ runde, sitzung })));
         return kandidaten.sort((a, b) => (a.sitzung.id < b.sitzung.id ? 1 : -1))[0];
     }
     /**
@@ -84,6 +106,14 @@ export class App {
         const ereignis = this.baue(typ, daten, ort);
         if (!ereignis)
             return null;
+        // Spec 028: Eine neu erzeugte Kennung der Runde ist gespeichert, bevor ein Ereignis mit ihr gespeichert wird.
+        try {
+            await this.kennung.gespeichert();
+        }
+        catch {
+            this.melde("Dulle konnte gerade nichts speichern. Bitte noch einmal versuchen.");
+            return null;
+        }
         await this.speicher.fuegeHinzu([ereignis]);
         await this.ladeNeu();
         this.zeichne();
@@ -93,13 +123,15 @@ export class App {
     baue(typ, daten, ort) {
         const runde = this.projektion[ort.runde];
         const sitzung = ort.sitzung ? runde?.sitzungen[ort.sitzung] : undefined;
+        const wizard = ort.sitzung ? runde?.wizard[ort.sitzung] : undefined;
         const ergebnis = erzeugeEreignis(typ, daten, {
             rundeId: ort.runde,
-            geraet: this.geraet,
+            geraet: this.geraetFuer(ort.runde),
             ...(ort.sitzung ? { sitzungId: ort.sitzung } : {}),
-            hoechsteSeq: sitzung?.hoechsteSeq ?? 0,
+            hoechsteSeq: sitzung?.hoechsteSeq ?? wizard?.hoechsteSeq ?? 0,
             runde,
             sitzung,
+            wizard,
             zusammenfuehrungen: zusammenfuehrungenAus(this.ereignisse, ort.runde),
         });
         if (!ergebnis.ok) {
@@ -121,6 +153,7 @@ export class App {
         if (!ausstehend)
             return;
         this.ausstehend = null;
+        await this.kennung.gespeichert().catch(() => undefined);
         await this.speicher.fuegeHinzu([ausstehend.ereignis]);
         schreibeLokal(AUSSTEHEND, null);
         await this.ladeNeu();

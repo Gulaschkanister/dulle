@@ -1,6 +1,9 @@
 // Spieltisch (Spec 010, Mockup „Spieltisch“, Handy quer). Zeigt nur die eigene Sicht; jede Aktion geht an den Gastgeber.
+import { fingerabdruckAusText } from "../../netz/sdp.js";
 import { farbName } from "../../kern/kartensatz.js";
 import { hochzeitKlaerung, mitNeunen, soliErlaubt, zweiteDulle } from "../../kern/profile.js";
+import { vornImStich } from "../../kern/spiel/engine.js";
+import { ansageWartetAufKlaerung, SOLONAME, soloAnsage, soloEndeTitel, soloImSpiel, soloParteiText, spielartText, trumpfText } from "../../kern/spiel/anzeige.js";
 import { karte as karteDaten } from "../../kern/spiel/karten.js";
 import { bedienFarbe, stichGewinner } from "../../kern/spiel/stich.js";
 import { aufschluesselung, spielAusRechner } from "../../kern/wertung.js";
@@ -10,14 +13,12 @@ import { karte, kartensatz } from "../karten.js";
 import { qrCode, scanne } from "../qr.js";
 import { abendBeenden, darfUebernehmen, fortsetzenAlsMitspieler, mitEchtenKartenWeiter, RAUM_GEDULD_MS, raumOffen, letzterStand, schliesseTisch, tisch, uebergeben, uebernehmen, wachBleiben, zurueckkehren, } from "../tisch.js";
 import { istVollbild, querSperren, vollbildAn, vollbildSinnvoll } from "../vollbild.js";
-const SOLONAME = { damen: "Damen", buben: "Buben", fleischlos: "Fleischlos", kreuz: "Kreuz", pik: "Pik", herz: "Herz", karo: "Karo" };
 const STUFE_TEXT = { ansage: "", k90: "keine 90", k60: "keine 60", k30: "keine 30", schwarz: "schwarz" };
 const LAGE = ["unten", "links", "oben", "rechts"];
 // Zustand nur dieser Ansicht (kein Spielzustand): Schritte in Dialogen, Auswahl bei der Armut-Rückgabe, letzter Stich.
 let vorbehaltSchritt = { spielNr: 0, wahl: false, klaerung: "fehl" };
 let rueckgabe = { spielNr: 0, karten: new Set() };
 let letzterStich = null;
-let wechselVerborgen = null;
 let querGesperrt = false;
 let qrFuer = null;
 let scannerStopp = null;
@@ -43,6 +44,11 @@ export function spieltisch(app) {
     const c = t?.client;
     const s = c?.sicht;
     const ti = c?.tisch;
+    // Spec 021: Ein Tisch ist da, aber noch keine Sicht (zwischen zwei Spielen, nach einer Übernahme): warten statt
+    // „Kein Tisch offen“.
+    if (t && c && ti && !s) {
+        return h("div", { class: "seite" }, kopf(`${ti.gastgeberName}s Tisch`, c.verbunden ? "Gleich geht es weiter" : "Verbindung wird aufgebaut …"), c.hinweis ? h("p", { class: "hinweis info", role: "status", style: "margin: 0", "data-tisch-hinweis": "" }, c.hinweis) : null, c.meldung ? h("p", { class: "hinweis fehler", role: "alert", style: "margin: 0" }, c.meldung) : null, h("p", { class: "leise", style: "margin: 0" }, c.verbunden ? `Du musst nichts tun. ${ti.gastgeberName} startet das nächste Spiel.` : ti.raum ? "Du kommst gleich über das Internet von selbst zurück." : "Bitte den Gastgeber um eine neue Einladung."), h("a", { class: "knopf", href: "#/" }, "Zur Startseite"));
+    }
     if (!t || !c || !s || !ti) {
         return h("div", { class: "seite" }, kopf("Kein Tisch offen", null), h("p", {}, "Eröffne einen Tisch über die Runde oder scanne eine Einladung."), h("a", { class: "knopf", href: "#/" }, "Zur Startseite"));
     }
@@ -58,13 +64,65 @@ export function spieltisch(app) {
     const name = (p) => ti.plaetze[p - 1]?.name ?? `Platz ${p}`;
     const lage = (p) => LAGE[(p - s.ich + 4) % 4];
     const gesamt = mitNeunen(ti.profil) ? 12 : 10;
-    return h("div", { class: "spieltisch", "data-phase": s.phase, "data-ich": s.ich, "data-am-zug": s.amZug === s.ich && s.phase !== "ende" ? "ja" : "nein" }, kopfzeile(app, c, s, ti, gesamt), h("div", { class: "tisch-oval", "aria-hidden": "true" }), [1, 2, 3, 4].filter((p) => p !== s.ich).map((p) => gegner(s, ti, p, lage(p), name)), mitte(app, s, ti, satz, lage, name), status(s, ti, satz, name), ansageKnopf(app, c, s), hand(app, c, s), ti.beendet && t.rolle === "mitspieler" ? beendetPanel(app, ti, s.phase !== "ende")
+    return h("div", { class: "spieltisch", "data-phase": s.phase, "data-ich": s.ich, "data-am-zug": s.amZug === s.ich && s.phase !== "ende" ? "ja" : "nein" }, kopfzeile(app, c, s, ti, gesamt), h("div", { class: "tisch-oval", "aria-hidden": "true" }), [1, 2, 3, 4].filter((p) => p !== s.ich).map((p) => gegner(s, ti, p, lage(p), name)), mitte(app, s, ti, satz, lage, name), status(s, ti, satz, name), soloAnsageBlock(app, s, ti, satz, name), ansageKnopf(app, c, s), hand(app, c, s), ti.beendet && t.rolle === "mitspieler" ? beendetPanel(app, ti, s.phase !== "ende")
         : ti.schreiberWeiter && t.rolle === "mitspieler" ? schreiberWeiterPanel(app, ti)
             : !c.verbunden && t.rolle === "mitspieler" ? verbindungWegPanel(app, t, c, ti, name) : panel(app, c, s, ti, satz, name), c.verbunden && !ti.schreiberWeiter && (c.meldung || hinweisSichtbar(app, c)) ? h("div", { class: "tisch-meldung", role: c.meldung ? "alert" : "status" }, c.meldung ?? c.hinweis) : null, h("div", { class: "hochkant drehen", role: "note" }, h("strong", {}, "Bitte quer halten"), h("span", {}, "Der Spieltisch braucht die Breite.")), 
     // Am PC (Maus) gibt es kein Drehen; zu schmale Fenster schneiden sonst die Hand ab (Designer, Live-Test 2026-11-07).
     h("div", { class: "hochkant breiter", role: "note" }, h("strong", {}, "Fenster breiter ziehen"), h("span", {}, "Der Spieltisch braucht mindestens 700 Pixel Breite."), 
     // Ausweg, falls das Fenster gerade nicht breiter geht (UI-Spezialist).
     h("a", { class: "tisch-knopf", href: "#/", "data-fokus": "zur-startseite" }, "Zur Startseite")));
+}
+/**
+ * Spec 023 A: Ansage, sobald ein Solo feststeht – einmal je Spiel (auch nicht nach Neuladen), 3 s, bis zum Antippen oder
+ * bis die erste Karte im Stich liegt (sie soll den Stich nicht verdecken). Bei der Hochzeit ohne Partner liegen schon
+ * fertige Stiche, deshalb zählt der Stand beim Erscheinen.
+ */
+const SOLO_ANSAGE_MS = 3000;
+const SOLO_GEZEIGT = "dulle.soloAnsage";
+/** `gelegt`: Karten, die beim Erscheinen schon lagen; kommt eine neue dazu, schließt die Ansage (sie soll den Stich nicht verdecken). */
+let soloAnsageSeit = null;
+const gelegteKarten = (s) => s.stiche.length * 4 + s.stich.length;
+/** Antippen der Solo-Spielart in der Kopfzeile zeigt die Ansage samt Trumpfregel noch einmal (Spec 023 C). */
+let soloAnsageGelegt = 0;
+function soloAnsageErneut(app) {
+    if (!soloAnsageSeit)
+        return;
+    soloAnsageSeit = { ...soloAnsageSeit, seit: Date.now(), gelegt: soloAnsageGelegt };
+    setTimeout(() => app.zeichne(), SOLO_ANSAGE_MS + 50);
+    app.zeichne();
+}
+function soloAnsageBlock(app, s, ti, satz, name) {
+    const solo = soloImSpiel(s);
+    if (!solo || s.phase !== "spiel")
+        return null;
+    soloAnsageGelegt = gelegteKarten(s);
+    const schluessel = `${ti.tischId}:${s.spielNr}`;
+    let gezeigt = null;
+    try {
+        gezeigt = sessionStorage.getItem(SOLO_GEZEIGT);
+    }
+    catch { /* ohne Speicher: einmal je Seitenaufruf */ }
+    if (soloAnsageSeit?.schluessel !== schluessel) {
+        // Schon gezeigt (z. B. vor dem Neuladen): nicht noch einmal von selbst, aber per Kopfzeile wieder abrufbar.
+        soloAnsageSeit = { schluessel, seit: gezeigt === schluessel ? 0 : Date.now(), gelegt: s.stiche.length * 4 };
+        if (gezeigt === schluessel)
+            return null;
+        try {
+            sessionStorage.setItem(SOLO_GEZEIGT, schluessel);
+        }
+        catch { /* egal */ }
+        setTimeout(() => app.zeichne(), SOLO_ANSAGE_MS + 50);
+    }
+    if (Date.now() - soloAnsageSeit.seit >= SOLO_ANSAGE_MS)
+        return null;
+    if (gelegteKarten(s) > soloAnsageSeit.gelegt)
+        return null;
+    const a = soloAnsage(solo, s.ich, name, satz);
+    return h("div", {
+        class: "solo-ansage", role: "status", "data-solo-ansage": "",
+        onclick: () => { if (soloAnsageSeit)
+            soloAnsageSeit.seit = 0; app.zeichne(); },
+    }, h("strong", {}, a.titel), h("span", {}, a.trumpf));
 }
 /** Hinweise (z. B. „Neu gemischt“) verschwinden nach 5 s von selbst, damit sie keine spätere Frage verdecken. */
 const HINWEIS_MS = 5000;
@@ -82,22 +140,24 @@ function hinweisSichtbar(app, c) {
     return true;
 }
 // ---------- Teile ----------
-function typText(s, name) {
-    switch (s.spieltyp) {
-        case "hochzeit": return `Hochzeit (${name(s.hochzeit.hochzeiter)})`;
-        case "stilleHochzeit": return "Stille Hochzeit";
-        case "solo": return `${SOLONAME[s.solo.soloart]}-Solo (${name(s.solo.solist)})`;
-        case "armut": return `Armut (${name(s.armut.armer)}${s.armut.partner ? ` + ${name(s.armut.partner)}` : ""})`;
-        default: return s.phase === "vorbehalt" || s.phase === "vorbehaltArt" ? "Vorbehalte" : "Normalspiel";
-    }
-}
 function kopfzeile(app, c, s, ti, gesamt) {
     const stich = Math.min(s.stiche.length + 1, gesamt);
+    // Der eigene Platz heißt in der Kopfzeile „du“ (wie im Parteischild „Du spielst Solo“).
+    const name = (p) => p === s.ich ? "du" : ti.plaetze[p - 1]?.name ?? "";
+    // Spec 023 B: Ein Solo steht hervorgehoben in der Kopfzeile, und das Parteischild sagt es statt Re/Kontra.
+    const solo = soloImSpiel(s);
     // Gastgeber: Wer weg ist, wird von hier zurückgeholt (Stufe 3) oder bekommt einen Ersatz.
     const holen = tisch()?.rolle === "gastgeber"
         ? ti.plaetze.find((p) => ti.ersatzFuer === p.platz || (p.zustand === "weg" && !p.zurueckgeholt && !kommtSelbst(ti, p)) || p.ki === "fuer") : undefined;
-    return h("header", { class: "tisch-kopf" }, h("span", { class: "tisch-info" }, `Spiel ${s.spielNr} · ${typText(s, (p) => ti.plaetze[p - 1]?.name ?? "")}${s.phase === "spiel" ? ` · Stich ${stich} von ${gesamt}` : ""}`), h("span", { class: "dehnen" }), holen ? h("a", { class: "tisch-knopf hervor", href: `#/runde/${ti.rundeId}/am-handy`, "data-fokus": "zurueckholen" }, ti.ersatzFuer === holen.platz ? "Ersatz einladen" : `${holen.name} zurückholen`) : null, s.eigenePartei && s.phase !== "vorbehalt" && s.phase !== "vorbehaltArt"
-        ? h("span", { class: `partei-marke ${s.eigenePartei}` }, `Du spielst ${s.eigenePartei === "re" ? "Re" : "Kontra"}`) : null, 
+    return h("header", { class: "tisch-kopf" }, h("span", { class: "tisch-info" }, `Spiel ${s.spielNr} · `, 
+    // Am Spielende gibt es keine Ansage mehr: dort nur hervorgehobener Text, kein Knopf.
+    solo && s.phase !== "spiel" ? h("strong", { class: "spielart-solo", "data-spielart-solo": "" }, spielartText(s, name, kartensatz()))
+        : solo ? h("button", {
+            type: "button", class: "spielart-solo", "data-spielart-solo": "", title: trumpfText(solo.art, kartensatz()),
+            "aria-label": `${spielartText(s, name, kartensatz())}, Trumpfregel zeigen`, onclick: () => soloAnsageErneut(app),
+        }, spielartText(s, name, kartensatz())) : spielartText(s, name, kartensatz()), s.phase === "spiel" ? ` · Stich ${stich} von ${gesamt}` : ""), h("span", { class: "dehnen" }), holen ? h("a", { class: "tisch-knopf hervor", href: `#/runde/${ti.rundeId}/am-handy`, "data-fokus": "zurueckholen" }, ti.ersatzFuer === holen.platz ? "Ersatz einladen" : `${holen.name} zurückholen`) : null, solo ? h("span", { class: "partei-marke solo", "data-partei-solo": "" }, soloParteiText(solo, s.ich, name))
+        : s.eigenePartei && s.phase !== "vorbehalt" && s.phase !== "vorbehaltArt"
+            ? h("span", { class: `partei-marke ${s.eigenePartei}` }, `Du spielst ${s.eigenePartei === "re" ? "Re" : "Kontra"}`) : null, 
     // Spec 017 H: Vollbild, solange die Browserleisten Platz nehmen (Handy im Browser, nicht als App).
     vollbildSinnvoll(app.alsApp) && !istVollbild() ? h("button", { class: "tisch-knopf", "data-fokus": "vollbild", onclick: () => vollbildAn() }, "Vollbild") : null, ti.sitzungId ? h("button", { class: "tisch-knopf", "data-fokus": "stand", onclick: () => app.zeigeBlatt(standBlatt(app, ti)) }, "Stand") : null, h("button", { class: "tisch-knopf", "data-fokus": "menue", onclick: () => app.zeigeBlatt(menue(app, c, ti)) }, "Menü"));
 }
@@ -111,8 +171,9 @@ function gegner(s, ti, p, wo, name) {
     const warnung = sitz?.ki === "fuer" ? "KI spielt" : ti.ersatzFuer === p ? "Ersatz gesucht"
         : sitz?.zustand === "weg" ? (sitz.zurueckgeholt ? "wird zurückgeholt" : kommtSelbst(ti, sitz) ? "kommt über das Internet zurück …" : ["Verbindung weg", h("span", { class: "trenner" }, " · "), h("span", { class: "zaehler" }, seit(sitz.wegSeit))])
             : sitz?.zustand === "wackelt" ? "Verbindung wackelt" : null;
-    return h("div", { class: `gegner ${wo}${s.amZug === p && s.phase !== "ende" ? " am-zug" : ""}`, "data-gegner": p }, h("div", { class: "gegner-name" }, name(p)), h("div", { class: "gegner-info" }, `${s.kartenzahl[p]} Karten${stiche ? ` · ${stiche} ${stiche === 1 ? "Stich" : "Stiche"}` : ""}`), warnung ? h("div", { class: sitz?.ki === "fuer" ? "gegner-ki" : "gegner-warnung", "data-warnung": sitz?.ki === "fuer" ? "ki" : sitz?.zustand ?? "" }, warnung) : null, (s.phase === "vorbehalt" || s.phase === "vorbehaltArt") && vb ? h("div", { class: "gegner-info" }, vb.art === "gesund" ? "gesund" : "Vorbehalt") : null, hoechste ? h("div", { class: `gegner-marke ${hoechste.partei}` }, hoechste.stufe === "ansage" ? `${hoechste.partei === "re" ? "Re" : "Kontra"} angesagt` : STUFE_TEXT[hoechste.stufe])
-        : partei ? h("div", { class: `gegner-marke ${partei}` }, partei === "re" ? "Re" : "Kontra") : null);
+    const solist = soloImSpiel(s)?.solist === p;
+    return h("div", { class: `gegner ${wo}${s.amZug === p && s.phase !== "ende" ? " am-zug" : ""}`, "data-gegner": p }, h("div", { class: "gegner-name" }, name(p)), h("div", { class: "gegner-info" }, `${s.kartenzahl[p]} Karten${stiche ? ` · ${stiche} ${stiche === 1 ? "Stich" : "Stiche"}` : ""}`), warnung ? h("div", { class: sitz?.ki === "fuer" ? "gegner-ki" : "gegner-warnung", "data-warnung": sitz?.ki === "fuer" ? "ki" : sitz?.zustand ?? "" }, warnung) : null, (s.phase === "vorbehalt" || s.phase === "vorbehaltArt") && vb ? h("div", { class: "gegner-info" }, vb.art === "gesund" ? "gesund" : "Vorbehalt") : null, solist ? h("div", { class: "solo-schild", "data-solo-schild": "" }, "Solo") : null, hoechste ? h("div", { class: `gegner-marke ${hoechste.partei}` }, hoechste.stufe === "ansage" ? `${hoechste.partei === "re" ? "Re" : "Kontra"} angesagt` : STUFE_TEXT[hoechste.stufe])
+        : partei && !solist ? h("div", { class: `gegner-marke ${partei}` }, partei === "re" ? "Re" : "Kontra") : null);
 }
 function mitte(app, s, ti, satz, lage, name) {
     let karten = s.stich;
@@ -142,9 +203,9 @@ function mitte(app, s, ti, satz, lage, name) {
 }
 /** Wer im laufenden Stich vorn liegt. */
 function vornText(s, ti, name) {
-    const k = { trumpf: s.solo?.soloart ?? "normal", schweinchen: s.schweinchen !== null };
-    const vorn = s.stich[stichGewinner(s.stich.map((g) => g.karte), zweiteDulle(ti.profil), false, k)];
-    return vorn.platz === s.ich ? "Du liegst vorn" : `${name(vorn.platz)} liegt vorn`;
+    // Spec 024 B: dieselbe Rechnung wie die Engine (auch im letzten Stich).
+    const vorn = vornImStich(s, ti.profil);
+    return vorn === null ? "" : vorn === s.ich ? "Du liegst vorn" : `${name(vorn)} liegt vorn`;
 }
 function status(s, ti, satz, name) {
     if (s.phase !== "spiel")
@@ -159,6 +220,9 @@ function status(s, ti, satz, name) {
     }
     else if (ichDran)
         zusatz = "Du spielst aus";
+    // Spec 024 A: Ansagen kommen bei der Hochzeit erst nach der Klärung – sagen, warum der Knopf fehlt.
+    if (ansageWartetAufKlaerung(s))
+        zusatz = [zusatz, "Ansagen erst, wenn der Partner feststeht"].filter(Boolean).join(" · ");
     const meine = s.stiche.filter((st) => st.gewinner === s.ich).length;
     // Fehlt der, der am Zug ist, steht das Spiel (Spec 012).
     const fehlt = !ichDran && ti.plaetze[s.amZug - 1]?.zustand === "weg";
@@ -204,8 +268,8 @@ function hand(app, c, s) {
 function panel(app, c, s, ti, satz, name) {
     if (ti.beendet)
         return beendetPanel(app, ti, s.phase !== "ende");
-    if (ti.wechsel && ti.wechsel.platz !== s.ich && wechselVerborgen !== ti.wechsel.platz)
-        return wechselPanel(app, c, ti.wechsel.platz, name);
+    if (ti.wechsel && ti.wechsel.platz !== s.ich)
+        return wechselPanel(c, ti, s.ich, name);
     if (ti.frage && ti.frage.platz !== s.ich)
         return fragePanel(c, s, ti, name);
     if (s.phase === "vorbehalt" || s.phase === "vorbehaltArt")
@@ -279,10 +343,10 @@ function endePanel(app, s, ti, name) {
     const meineId = ids[s.ich - 1] ?? "";
     const ich = d.gewinner.includes(meineId);
     const partner = d.gewinner.filter((id) => id !== meineId).map(nameVon);
-    const titel = namen.length === 0 ? "Niemand gewinnt"
+    const titel = soloEndeTitel(d, meineId, nameVon, kartensatz()) ?? (namen.length === 0 ? "Niemand gewinnt"
         : ich ? (partner.length === 0 ? "Du gewinnst" : `Du gewinnst mit ${partner.join(" und ")}`)
             : d.punkte[meineId] !== undefined ? `Du verlierst gegen ${aufgezaehlt}`
-                : `${aufgezaehlt} ${namen.length === 1 ? "gewinnt" : "gewinnen"}`;
+                : `${aufgezaehlt} ${namen.length === 1 ? "gewinnt" : "gewinnen"}`);
     let aufschluss = "";
     const r = spielAusRechner({
         nr: d.nr, vorhand: d.vorhand, amTisch: ids, spielart: d.spielart, re: d.re ?? [], augenRe: d.augenRe ?? 0, ansagen: d.ansagen ?? [], bock: d.bock,
@@ -329,9 +393,23 @@ function fragePanel(c, s, ti, name) {
         h("p", { class: "leise", style: "margin: 0" }, "Die erste Wahl gilt, 5 s lang zurücknehmbar."),
     ]);
 }
-/** Stufe 4: Ein neues Gerät möchte an einen Platz. Ein anderer Spieler bestätigt, dass es wirklich dieser Mensch ist. */
-function wechselPanel(app, c, platz, name) {
-    return h("section", { class: "tisch-panel klein", "aria-label": "Neues Gerät" }, h("h2", {}, `${name(platz)} auf neuem Gerät?`), h("p", { class: "leise", style: "margin: 0" }, `Ein anderes Handy möchte an ${name(platz)}s Platz. Bestätige nur, wenn ${name(platz)} es wirklich in der Hand hat. Das alte Gerät verliert den Platz.`), h("div", { class: "raster-2" }, h("button", { class: "knopf haupt", "data-fokus": "wechsel-ja", onclick: () => c.bestaetige(platz) }, `Ja, das ist ${name(platz)}`), h("button", { class: "knopf", "data-fokus": "wechsel-nein", onclick: () => { wechselVerborgen = platz; app.zeichne(); } }, "Nicht bestätigen")));
+/**
+ * Stufe 4 (Spec 012, 025): Ein neues Gerät möchte an einen Platz. Alle sehen die Anfrage. Ein anderer Spieler bestätigt,
+ * dann gilt sie nach 10 s; bis dahin kann der Bestätiger zurücknehmen und jeder andere ablehnen. Kommt der Inhaber mit
+ * seinem Gerät zurück, verfällt sie.
+ */
+function wechselPanel(c, ti, ich, name) {
+    const w = ti.wechsel;
+    const wer = name(w.platz);
+    if (w.bestaetigtVon && w.bis) {
+        const rest = Math.max(0, Math.ceil((w.bis - Date.now()) / 1000));
+        return h("section", { class: "tisch-panel klein", "aria-label": "Neues Gerät", "data-wechsel": "bestaetigt" }, h("h2", {}, `${wer} auf neuem Gerät`), 
+        // Nur „… hat bestätigt.“ ist Status; die Sekunden zählen sichtbar mit, ohne jede Sekunde vorgelesen zu werden.
+        h("p", { style: "margin: 0" }, h("span", { role: "status" }, `${name(w.bestaetigtVon)} hat bestätigt.`), " ", h("span", { "aria-hidden": "true" }, `In ${rest} s spielt das neue Gerät als ${wer} weiter.`), ` Kommt ${wer} vorher mit dem bisherigen Gerät zurück, bleibt alles beim Alten.`), w.bestaetigtVon === ich
+            ? h("button", { class: "knopf", "data-fokus": "wechsel-zurueck", onclick: () => c.bestaetigungZurueck(w.platz) }, "Zurücknehmen")
+            : h("button", { class: "knopf", "data-fokus": "wechsel-ablehnen", onclick: () => c.lehneAb(w.platz) }, "Ablehnen"));
+    }
+    return h("section", { class: "tisch-panel klein", "aria-label": "Neues Gerät", "data-wechsel": "anfrage" }, h("h2", {}, `${wer} auf neuem Gerät?`), h("p", { class: "leise", style: "margin: 0" }, `${wer}s Verbindung ist weg. Ein neues Gerät möchte als ${wer} weiterspielen. Bestätige nur, wenn ${wer} es wirklich in der Hand hat. Das bisherige Gerät verliert dann den Platz.`), h("div", { class: "raster-2" }, h("button", { class: "knopf haupt", "data-fokus": "wechsel-ja", onclick: () => c.bestaetige(w.platz) }, `Ja, das ist ${wer}`), h("button", { class: "knopf", "data-fokus": "wechsel-nein", onclick: () => c.lehneAb(w.platz) }, "Ablehnen")));
 }
 function beendetPanel(app, ti, unterbrochen) {
     const gastgeber = tisch()?.rolle === "gastgeber";
@@ -418,11 +496,11 @@ function verbindungWegPanel(app, t, c, ti, name) {
                 class: ti.raum && navigator.onLine ? "knopf" : "knopf haupt", "data-fokus": "einladung-scannen",
                 onclick: async () => {
                     scannerStopp?.();
-                    scannerStopp = await scanne(scanZiel, (text) => { scannerStopp?.(); scannerStopp = null; void zurueckkehren(app, text); }, (m) => app.melde(m));
+                    scannerStopp = await scanne(scanZiel, (text) => { scannerStopp = null; void zurueckkehren(app, text, fingerabdruckAusText(text)); }, (m) => app.melde(m));
                 },
             }, "Einladung scannen"),
             scanZiel,
-            h("details", {}, h("summary", {}, "Einladung als Text (ohne Kamera)"), feld, h("button", { class: "knopf", "data-fokus": "einladung-uebernehmen", onclick: () => void zurueckkehren(app, feld.value) }, "Übernehmen")),
+            h("details", {}, h("summary", {}, "Einladung als Text (ohne Kamera)"), feld, h("button", { class: "knopf", "data-fokus": "einladung-uebernehmen", onclick: () => void zurueckkehren(app, feld.value, fingerabdruckAusText(feld.value)) }, "Übernehmen")),
         ];
     }
     const gastgeberWeg = ti.gastgeberPlatz;

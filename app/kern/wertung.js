@@ -1,6 +1,13 @@
 // Wertung nach DDV-Turnierspielregeln 7.1 (Gewinnstufen) und 7.2 (Spielwerte), Spec 002.
 // Reine Funktion. Regeln und Quellen: .claude/skills/doppelkopf-regeln/grundregeln.md
 import { hochzeitPraemie, soloFaktor } from "./profile.js";
+/**
+ * Ein Solo im Sinne von Anzeige und Statistik (Spec 024 C): Solo, stilles Solo und Hochzeit ohne Partner (DDV 4.4.3:
+ * „allein“ wird wie ein Solo gewertet und gezählt).
+ */
+export function istSoloSpiel(d) {
+    return d.spielart === "solo" || d.spielart === "stillesSolo" || (d.spielart === "hochzeit" && d.re?.length === 1);
+}
 const ABSAGEN = ["k90", "k60", "k30", "schwarz"];
 const ABSAGE_TEXT = { k90: "keine 90", k60: "keine 60", k30: "keine 30", schwarz: "schwarz" };
 const GEGNER = { re: "kontra", kontra: "re" };

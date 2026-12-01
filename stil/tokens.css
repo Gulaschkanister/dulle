@@ -28,6 +28,11 @@
   --minus: var(--kontra);
   --zuletzt: rgb(242 193 78 / .18);
 
+  /* Spec 023: Solo am Tisch (auf dem Filz, deshalb in hell und dunkel gleich). Immer mit dem Wort „Solo“, nie nur Farbe. */
+  --solo-flaeche: #EADFF8;
+  --on-solo-flaeche: #3B1F66;
+  --solo-punkt: #C9AEF2;
+
   --felt: #1D4A39;
   --felt-deep: #143528;
   --on-felt: #E9F1EC;

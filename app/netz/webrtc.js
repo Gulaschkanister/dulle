@@ -1,7 +1,8 @@
 // WebRTC-Datenkanal als Kanal (Spec 010). Signalisierung per QR-Tausch im kompakten Format aus Spike 009.
 // Ohne STUN: am Tisch im selben WLAN oder Hotspot reichen lokale Kandidaten (netz-sicherheit, „Signalisierung“).
+import { dtlsFingerabdruck } from "./kanal.js";
 import { entpacke, komprimiere } from "./sdp.js";
-import { Zusammensetzer, zerlege } from "./stuecke.js";
+import { STUECK, Zusammensetzer, zerlege } from "./stuecke.js";
 const STUN = [{ urls: "stun:stun.l.google.com:19302" }];
 /** Wie lange Kandidaten gesammelt werden, bevor der Code entsteht. */
 const SAMMELN_MS = 3000;
@@ -27,6 +28,9 @@ class WebRtcKanal {
     get offen() {
         return this.dc?.readyState === "open";
     }
+    /** Spec 021 G: Die Signatur des Gastgebers wird an diese Verbindung gebunden (DTLS-Fingerabdrücke beider Seiten). */
+    get gegenueberId() { return dtlsFingerabdruck(this.pc.remoteDescription); }
+    get eigeneId() { return dtlsFingerabdruck(this.pc.localDescription); }
     setze(dc) {
         this.dc = dc;
         dc.addEventListener("open", () => {
@@ -37,6 +41,9 @@ class WebRtcKanal {
         });
         dc.addEventListener("close", () => this.melde("zu"));
         dc.addEventListener("message", (e) => {
+            // Spec 021 B: Jeder Rahmen ist höchstens ein Stück lang (zerlege); längere werden verworfen.
+            if (typeof e.data !== "string" || e.data.length > STUECK * 2)
+                return;
             let rahmen;
             try {
                 rahmen = JSON.parse(String(e.data));

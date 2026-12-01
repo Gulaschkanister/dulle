@@ -43,6 +43,11 @@ export const EREIGNIS_TYPEN = [
     // Spec 013: Notfall-KI
     "kiUebernimmt",
     "kiGibtAb",
+    // Spec 026: Wizard als Schreiber
+    "wizardPartieBegonnen",
+    "wizardAngesagt",
+    "wizardRunde",
+    "wizardRundeKorrigiert",
 ];
 const vollstaendig = true;
 void vollstaendig;

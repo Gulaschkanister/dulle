@@ -8,6 +8,7 @@ import { leseLokal, schreibeLokal } from "../app.js";
 import { filzkopf, kopf, meldung, spielerBlatt, spielerName } from "../bausteine.js";
 import { datumKurz, h, heute } from "../dom.js";
 import { ungesichert } from "../sicherung.js";
+import { wizardKennzahlen } from "../../kern/wizard.js";
 const ZEITRAUM = (rundeId) => `dulle.zeitraum.${rundeId}`;
 const ZEITRAEUME = [["alle", "alle Abende"], ["jahr", "dieses Jahr"], ["letzte10", "letzte 10 Abende"]];
 /** Spec 013: Spiele mit KI mitzählen (Standard: ja). */
@@ -40,6 +41,8 @@ export function statistik(app, teile) {
     const r = app.runde(teile[1] ?? "");
     if (!r)
         return h("div", { class: "seite" }, kopf("Runde nicht gefunden", null));
+    if (r.spiel === "wizard")
+        return wizardStatistik(app, r);
     const zeitraum = zeitraumVon(r.id);
     const spiele = statSpiele(r, zeitraum, heute(), mitKiVon(r.id));
     const name = (id) => spielerName(r, id);
@@ -70,6 +73,8 @@ export function spielerProfil(app, teile) {
         queueMicrotask(() => app.geheZu(`/runde/${r.id}/spieler/${spieler.zusammengefuehrtIn}`));
         return h("div", { class: "seite" });
     }
+    if (r.spiel === "wizard")
+        return wizardProfil(app, r, id);
     const zeitraum = zeitraumVon(r.id);
     const spiele = statSpiele(r, zeitraum, heute(), mitKiVon(r.id));
     const eigene = spieleVon(spiele, id);
@@ -95,6 +100,44 @@ export function spielerProfil(app, teile) {
             onclick: () => void app.speichere("zusammenfuehrungAufgehoben", { zusammenfuehrung: zid }, { runde: r.id }),
         }, "Aufheben"))))
         : null, h("div", { class: "dehnen" }), h("div", { class: "hinweis info", role: "note" }, h("div", {}, `Auf diesem Gerät: ${spieleVon(statSpiele(r), id).length} Spiele von ${spieler.name}. `, zuletzt ? `Zuletzt gesichert ${datumKurz(zuletzt)}${ungesicherte > 0 ? `, ${ungesicherte} Spiele seitdem` : ""}.` : "Noch nie gesichert.", " Abgleich mit anderen Handys kommt später.")), h("div", { class: "zeile", style: "flex-wrap: wrap; gap: 8px 20px" }, h("button", { class: "knopf text", "data-fokus": "name-aendern", onclick: () => app.zeigeBlatt(spielerBlatt(app, r, id)) }, "Name ändern"), h("button", { class: "knopf text", "data-fokus": "zusammenfuehren", onclick: () => app.zeigeBlatt(zusammenfuehrenBlatt(app, r, id)) }, "Doppeltes Profil zusammenführen")));
+}
+// ---------- Spec 026: Wizard ----------
+const prozent = (q) => (q === null ? "–" : `${Math.round(q * 100)} %`);
+const schnittText = (x) => (x === null ? "–" : String(Math.round(x)));
+function wizardZahlen(r) {
+    const aufloesen = (id) => r.spieler[id]?.zusammengefuehrtIn ?? id;
+    const partien = Object.values(r.wizard);
+    return Object.values(r.spieler).filter((s) => !s.zusammengefuehrtIn).map((s) => wizardKennzahlen(partien, s.id, aufloesen)).filter((k) => k.runden > 0);
+}
+/** #/runde/<id>/statistik bei Wizard: Rangliste nach Siegen, dann Durchschnitt. */
+function wizardStatistik(app, r) {
+    const name = (id) => spielerName(r, id);
+    const zeilen = wizardZahlen(r).sort((a, b) => b.siege - a.siege || (b.schnitt ?? -1e9) - (a.schnitt ?? -1e9) || name(a.spielerId).localeCompare(name(b.spielerId), "de"));
+    const partien = Object.values(r.wizard).filter((p) => !p.verworfen);
+    const beendet = partien.filter((p) => p.beendet).length;
+    const laufen = partien.length - beendet;
+    // Platz wie die Sortierung: Siege, dann Durchschnitt; nur echte Gleichstände teilen sich einen Platz.
+    const gleich = (a, b) => a.siege === b.siege && a.schnitt === b.schnitt;
+    const platz = (z) => 1 + zeilen.findIndex((x) => gleich(x, z));
+    return h("div", { class: "seite" }, filzkopf("Statistik", `${r.name} · Wizard`, { rechts: h("a", { class: "knopf", href: `#/runde/${r.id}` }, "Zur Runde") }), meldung(app), h("p", { class: "leise", style: "margin: 0", "data-ueberblick": "" }, partien.length === 0 ? "Noch keine Partie."
+        : `${beendet} ${beendet === 1 ? "Partie" : "Partien"} beendet${laufen > 0 ? `, ${laufen} ${laufen === 1 ? "läuft" : "laufen"}` : ""}`), zeilen.length === 0 ? null : h("section", { class: "karte", "aria-labelledby": "rangliste-titel" }, h("h2", { id: "rangliste-titel" }, "Rangliste"), h("div", { class: "endstand", role: "list" }, zeilen.map((z) => h("a", {
+        class: "endstand-zeile", role: "listitem", href: `#/runde/${r.id}/spieler/${z.spielerId}`, style: "color: inherit; text-decoration: none",
+    }, h("span", { class: "platz" }, `${platz(z)}.`), h("span", { class: "name", style: "display: flex; flex-direction: column" }, h("span", { class: "kuerzen" }, name(z.spielerId)), h("span", { class: "leise", style: "font-size: 13px; font-weight: 400" }, `${z.partien} ${z.partien === 1 ? "Partie" : "Partien"} · Ø ${schnittText(z.schnitt)} Punkte · ${prozent(z.trefferquote)} getroffen`)), h("span", { class: "punkte", style: "font-size: 20px", "data-rang": name(z.spielerId) }, `${z.siege} ${z.siege === 1 ? "Sieg" : "Siege"}`))))), h("p", { class: "leise", style: "margin: 0; font-size: 13px" }, "Getroffen: Spiele, in denen die Ansage genau stimmte. Siege, Durchschnitt und Höchstwert zählen nur ganz gespielte Partien."));
+}
+/** #/runde/<id>/spieler/<spielerId> bei Wizard. */
+function wizardProfil(app, r, id) {
+    const spieler = r.spieler[id];
+    const k = wizardKennzahlen(Object.values(r.wizard).filter((p) => !p.verworfen), id, (x) => r.spieler[x]?.zusammengefuehrtIn ?? x);
+    const kachel = (kennung, wert, titel) => h("div", { "data-kennzahl": kennung }, h("div", { class: "kopfzahl" }, wert), h("div", { class: "leise" }, titel));
+    const zeile = (kennung, titel, wert, unter) => h("div", { class: "kennzahl-zeile", role: "listitem", "data-kennzahl": kennung }, h("div", { style: "flex-grow: 1; min-width: 0" }, h("div", {}, titel), unter ? h("div", { class: "leise", style: "font-size: 13px" }, unter) : null), h("div", { class: "kennzahl-wert" }, wert));
+    const jeZahl = Object.entries(k.siegeJeSpielerzahl).sort(([a], [b]) => Number(a) - Number(b));
+    const zu = { "3": "dritt", "4": "viert", "5": "fünft", "6": "sechst" };
+    return h("div", { class: "seite" }, filzkopf(spieler.name, `${r.name} · Wizard · ${k.partien} ${k.partien === 1 ? "Partie" : "Partien"}`, {
+        rechts: h("a", { class: "knopf", href: `#/runde/${r.id}/statistik` }, "Statistik"),
+    }), meldung(app), k.runden === 0 ? h("p", { class: "leer" }, "Noch keine Spiele.") : [
+        h("div", { class: "kopfzahlen" }, kachel("wizard-siege", String(k.siege), k.siege === 1 ? "Sieg" : "Siege"), kachel("wizard-treffer", prozent(k.trefferquote), "Ansage getroffen"), kachel("wizard-schnitt", schnittText(k.schnitt), "Ø Punkte je Partie")),
+        h("div", { class: "kennzahlen", role: "list" }, zeile("wizard-partien", "Partien beendet", String(k.partien)), zeile("wizard-hoechste", "Höchste Partie", k.hoechste === null ? "–" : String(k.hoechste)), zeile("wizard-getroffen", "Ansage getroffen", `${k.getroffen} von ${k.runden}`, "alle eingetragenen Spiele, auch laufende Partien"), jeZahl.map(([n, x]) => zeile(`wizard-siege-${n}`, `Siege zu ${zu[n] ?? n}`, `${x.siege} von ${x.partien}`))),
+    ], h("div", { class: "dehnen" }), h("div", { class: "zeile", style: "flex-wrap: wrap; gap: 8px 20px" }, h("button", { class: "knopf text", "data-fokus": "name-aendern", onclick: () => app.zeigeBlatt(spielerBlatt(app, r, id)) }, "Name ändern"), h("button", { class: "knopf text", "data-fokus": "zusammenfuehren", onclick: () => app.zeigeBlatt(zusammenfuehrenBlatt(app, r, id)) }, "Doppeltes Profil zusammenführen")));
 }
 function zusammenfuehrenBlatt(app, r, nach) {
     const name = (x) => spielerName(r, x);

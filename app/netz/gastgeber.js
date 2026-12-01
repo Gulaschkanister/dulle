@@ -4,12 +4,16 @@
 import { erzeugeEreignis } from "../kern/erzeugen.js";
 import { projiziere, zusammenfuehrungenAus } from "../kern/projektion.js";
 import { neuerSeed } from "../kern/spiel/karten.js";
+import { istTrumpf } from "../kern/spiel/stich.js";
 import { fuehreAus, neuesSpiel, offenlegen, sichtFuer } from "../kern/spiel/engine.js";
+import { SITZUNGS_TYPEN } from "../kern/typen.js";
 import { neueUlid } from "../kern/ulid.js";
 import { speicherKanalPaar } from "./kanal.js";
 import { KiSpieler } from "./kiSpieler.js";
 import { neuerRaum } from "./raum.js";
-import { pruefeForm } from "../kern/form.js";
+import { pruefeForm, wirdAusgewertet } from "../kern/form.js";
+import { hatSpieler, pruefeAnGastgeber, UNVERSTANDEN } from "./eingang.js";
+import { beantworteFrage } from "./raum.js";
 import { istEintrag, spielAusEintrag } from "../kern/eintrag.js";
 import { platzSchluessel } from "../kern/typen.js";
 export const PLAETZE = [1, 2, 3, 4];
@@ -20,6 +24,19 @@ export const ZURUECKNEHMEN_MS = 5_000;
 /** Übernimmt ein anderes Gerät ohne geplante Übergabe, beginnt es mit diesem Abstand bei seq, damit Ereignisse des
  *  alten Gastgebers, die nie verteilt wurden, nicht mit denselben Nummern kollidieren (Spec 000: Konflikte). */
 export const SEQ_ABSTAND_BEI_UEBERNAHME = 1000;
+/** Spec 021 B/G5: So lange hält ein Kanal ohne Platz (Link geöffnet, Einladung, Gerätewechsel) seinen Platz. */
+export const OHNE_PLATZ_MS = 3 * 60_000;
+/** Spec 025: So lange wartet eine Bestätigung beim Gerätewechsel; kommt der Inhaber vorher zurück, verfällt die Anfrage. */
+export const WECHSEL_WARTEN_MS = 10_000;
+export const ABGELAUFEN = "Die Einladung ist abgelaufen. Öffne den Link noch einmal.";
+/** Spec 021 G4: Obergrenzen je Abgleich (eine Platzbestätigung). */
+export const MAX_ABGLEICH = 5000;
+export const MAX_ABGLEICH_ZEICHEN = 2_000_000;
+/** So viele Ereignisse bzw. IDs je Nachricht (unter 256 KB, Spec 021 B). */
+const PAKET = 300;
+/** Spieler-IDs beim Abgleich: wie die App sie anlegt, nie Namen des Objekt-Prototyps. */
+const SPIELER_ID = /^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]{1,64}$/;
+const ID_PAKET = 2000;
 /** Reine Protokoll-Ereignisse: Sie ändern die Projektion nicht (nur seq), deshalb kein Neu-Projizieren. */
 const NUR_PROTOKOLL = new Set([
     "kartenGegeben", "vorbehalt", "karteGespielt", "angesagt", "stichGewonnen", "armutAntwort", "armutGetauscht", "spielOffengelegt",
@@ -29,6 +46,11 @@ function neuesToken() {
     const b = new Uint8Array(16);
     crypto.getRandomValues(b);
     return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+/** Spec 021 G3: SHA-256 als Hex-Text. */
+export async function tokenHash(token) {
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+    return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 export class Gastgeber {
     o;
@@ -53,6 +75,8 @@ export class Gastgeber {
     kiEinladungen = new Map();
     /** Spec 030: Kanäle, die über den Raum kamen (für `spielerZurueck.weg`). */
     raumKanaele = new WeakSet();
+    /** Spec 019 F: Plätze, die schon einmal über den Raum (Internet) verbunden waren. */
+    ueberInternet = new Set();
     /** Nach einer geplanten Übergabe gilt dieses Gerät nicht mehr als Gastgeber: keine Ereignisse, keine Antworten. */
     abgegeben = false;
     /** Spec 016: Wer gerade ein Spiel von Hand einträgt. Solange wird nicht ausgeteilt. */
@@ -61,6 +85,31 @@ export class Gastgeber {
     eintragenGemeldet = null;
     /** Spec 017: zuletzt gesendeter Stand des Abends; ändert er sich (Spielende), geht die Tisch-Info neu raus. */
     standGemeldet = "";
+    /** Spec 021 G4: Abgleich je Platz – offen nach `bestand`, bis `fertig` oder bis eine Grenze erreicht ist. */
+    abgleich = new Map();
+    /** Spec 021 B/G5: Seit wann ein offener Kanal ohne Platz wartet (Uhr des Gastgebers). */
+    ohnePlatzSeit = new Map();
+    /** Spec 021 G5: Gäste, für die kein Platz ohne Kanal frei war. Sie verdrängen niemanden; mit Token geht es zurück. */
+    vorraum = new Set();
+    /** Spec 021 G: beantwortete Fragen je QR-Kanal (höchstens drei). */
+    fragen = new WeakMap();
+    /** Spec 021 G2: Schlüssel, die ein Kanal genannt hat, bevor sein Platz bestätigt war. */
+    kanalSchluessel = new WeakMap();
+    /**
+     * Spec 021 A (Spiellogik-Prüfung): Nachrichten und Uhr werden strikt nacheinander abgearbeitet. Der Spielzustand gilt
+     * erst nach dem Speichern; ohne diese Reihe könnte eine zweite, schnell nachgeschickte Aktion noch gegen den alten
+     * Stand geprüft werden (zwei Karten desselben Spielers im selben Stich).
+     */
+    // Achtung: Innerhalb der Reihe nie die öffentlichen Methoden (starte, naechstesSpiel, beendeAbend, tick …) aufrufen,
+    // sondern ihre „…Jetzt“-Fassung – sonst wartet die Reihe auf sich selbst und der Tisch steht.
+    reihe = Promise.resolve();
+    nacheinander(f) {
+        const weiter = this.reihe.then(f, f);
+        this.reihe = weiter.then(() => undefined, () => undefined);
+        return weiter;
+    }
+    /** Spec 021 A: Während einer Transaktion sammeln sich neue Ereignisse hier und werden erst am Ende gespeichert. */
+    puffer = null;
     /** Für die Oberfläche des Gastgebers: wird nach jeder Änderung aufgerufen. */
     beiAenderung = null;
     /**
@@ -76,6 +125,11 @@ export class Gastgeber {
         };
         this.z.eigenerPlatz = eigenerPlatz;
         this.z.raum ??= neuerRaum();
+        this.z.nummer ??= 1;
+        for (const sp of this.z.plaetze)
+            if (sp.token && !sp.tokenHash)
+                void tokenHash(sp.token).then((h) => { if (sp.token)
+                    sp.tokenHash ??= h; });
         if (this.z.sitzungId)
             this.hoechsteSeq = Math.max(0, ...this.ereignisse.filter((e) => e.sitzung === this.z.sitzungId).map((e) => e.seq ?? 0));
         if (uebernahme && !uebernahme.geplant)
@@ -159,7 +213,7 @@ export class Gastgeber {
             this.kanaele.set(platz, kanal);
             sitz.ki = null;
             if (!sitz.token)
-                sitz.token = neuesToken();
+                await this.neuesTokenFuer(sitz);
             if (this.z.sitzungId) {
                 await this.erzeuge("kiGibtAb", { platz, an: sitz.spielerId, spielNr: s?.spielNr ?? this.sitzung().naechsteNr, stich: s?.stiche.length ?? 0 }, this.z.sitzungId);
             }
@@ -168,6 +222,10 @@ export class Gastgeber {
     }
     get zustand() { return this.z; }
     get spiel() { return this.z.spiel; }
+    /** Spec 019 I: Sitzt gerade jemand über den Raum (Link) am Tisch? Dann trennt ein Neubetreten des Raums ihn kurz. */
+    ueberRaumVerbunden() {
+        return [...this.kanaele.values()].some((k) => this.raumKanaele.has(k) && k.offen);
+    }
     get sitzungId() { return this.z.sitzungId; }
     /** Spec 012: Übernahme abschließen (Ereignis, und bei ungeplanter Übernahme: laufendes Spiel neu geben). */
     async uebernimm() {
@@ -177,8 +235,10 @@ export class Gastgeber {
         // Fehlt die Sitzung auf diesem Gerät (erstes Spiel nie beendet), beginnt der Abend neu.
         if (this.z.sitzungId && !this.sitzung())
             this.z.sitzungId = null;
+        // Spec 021 C: Jede Übergabe und Übernahme erhöht die Gastgeber-Nummer; der alte Gastgeber tritt damit ab.
+        this.z.nummer = (this.z.nummer ?? 1) + 1;
         if (this.z.sitzungId) {
-            await this.erzeuge("gastgeberGewechselt", { von: vonGeraet, nach: this.o.geraet, geplant }, this.z.sitzungId);
+            await this.erzeuge("gastgeberGewechselt", { von: vonGeraet, nach: this.o.geraet, geplant, nummer: this.z.nummer }, this.z.sitzungId);
             const s = this.z.spiel;
             if (!geplant || (s && s.phase !== "ende")) {
                 this.z.spiel = null;
@@ -199,6 +259,30 @@ export class Gastgeber {
         return dort;
     }
     get raum() { return this.z.raum; }
+    /** Spec 025 B: Schlüssel dieses Tischs setzen (er hängt an der Tisch-ID, die erst nach dem Anlegen feststeht). */
+    ausweisen(schluessel, signiere) {
+        this.o.schluessel = schluessel;
+        this.o.signiere = signiere;
+    }
+    /** Spec 021 C: aktuelle Gastgeber-Nummer. */
+    get nummer() { return this.z.nummer ?? 1; }
+    /**
+     * Spec 021 C/G2: Ist ein anderer Gastgeber dieses Tischs ein echter Nachfolger? Nur mit höherer Nummer und mit dem
+     * Schlüssel eines anderen (menschlichen) Platzes. Eine gefälschte „Nummer 99“ mit fremdem Schlüssel ist es nie.
+     * Die Signatur prüft der Aufrufer (frageGastgeber). Ergebnis: Platz des Nachfolgers oder null.
+     */
+    nachfolgerPlatz(anderer) {
+        if (anderer.nummer <= this.nummer)
+            return null;
+        const p = this.z.plaetze.find((s) => !s.ki && s.platz !== this.z.eigenerPlatz && !!s.schluessel && s.schluessel === anderer.schluessel);
+        if (!p)
+            return null;
+        // Spec 021 (Zugangsschutz): Abtreten nur, wenn dieser Gastgeber wirklich abgeschnitten war – sitzt außer dem
+        // Nachfolger noch ein Mensch verbunden an diesem Tisch, bleibt er Gastgeber (sonst könnte ein Gast mit eigenem Code
+        // den anwesenden Gastgeber absetzen).
+        const andere = PLAETZE.some((q) => q !== this.z.eigenerPlatz && q !== p.platz && !this.z.plaetze[q - 1].ki && this.bestaetigt.has(q) && this.verbunden(q));
+        return andere ? null : p.platz;
+    }
     /**
      * Spec 030: Ein Gast kommt über den Raum (Link oder Rückkehr). Er bekommt einen freien Platz, sonst einen verwaisten,
      * sonst einen, auf dem die KI für jemanden spielt; mit Token landet er von dort an seinem eigenen. Voll: Absage.
@@ -206,15 +290,24 @@ export class Gastgeber {
     gastAusRaum(kanal) {
         const frei = (p) => !this.kanaele.has(p) && p !== this.z.eigenerPlatz;
         const s = (p) => this.z.plaetze[p - 1];
-        // Ein verwaister Platz geht auch, wenn dort gerade eine QR-Einladung wartet: Wer über den Raum kommt, ist meist
-        // genau der, den der Gastgeber zurückholen wollte (mit Token landet er ohnehin an seinem Platz).
+        // Spec 021 G5: Nur Plätze ohne Kanal. Eine laufende Rückkehr oder Einladung wird nie verdrängt; wer sonst keinen
+        // Platz bekommt, wartet im Vorraum (mit Token geht es von dort an den eigenen Platz, sonst nur mit Bestätigung).
         const platz = PLAETZE.find((p) => frei(p) && s(p).spielerId === null)
             ?? PLAETZE.find((p) => frei(p) && this.weg(p))
-            ?? PLAETZE.find((p) => p !== this.z.eigenerPlatz && this.weg(p))
             ?? PLAETZE.find((p) => s(p).ki === "fuer");
         if (platz === undefined) {
-            kanal.senden({ t: "abgelehnt", grund: "Der Tisch ist voll." });
-            kanal.schliessen();
+            // Spec 025 (Zugangsschutz): höchstens 4 Geräte im Vorraum; jedes bekommt bei jeder Änderung die Tisch-Info.
+            if (this.vorraum.size >= 4) {
+                kanal.senden({ t: "abgelehnt", grund: "Der Tisch ist voll. Frag den Gastgeber, ob ein Platz frei wird." });
+                setTimeout(() => kanal.schliessen(), 1000);
+                return null;
+            }
+            this.raumKanaele.add(kanal);
+            this.vorraum.add(kanal);
+            kanal.beiNachricht((n) => void this.nimm(kanal, n));
+            kanal.beiStatus((st) => void this.statusGeaendert(kanal, st));
+            kanal.senden({ t: "tisch", tisch: this.tischInfo(null) });
+            this.geaendert();
             return null;
         }
         this.raumKanaele.add(kanal);
@@ -249,6 +342,10 @@ export class Gastgeber {
         if (platz === undefined) {
             if (this.wechsel?.kanal === kanal && s === "zu")
                 this.wechsel = null;
+            if (s === "zu") {
+                this.vorraum.delete(kanal);
+                this.ohnePlatzSeit.delete(kanal);
+            }
             for (const [p, k] of this.wartend)
                 if (k === kanal && s === "zu")
                     this.wartend.delete(p);
@@ -267,6 +364,8 @@ export class Gastgeber {
             this.kanaele.delete(platz);
             this.bestaetigt.delete(platz);
             this.wackelt.delete(platz);
+            this.abgleich.delete(platz);
+            this.ohnePlatzSeit.delete(kanal);
             const sitz = this.z.plaetze[platz - 1];
             if (warBestaetigt && sitz.spielerId) {
                 sitz.wegSeit = this.jetzt();
@@ -292,23 +391,35 @@ export class Gastgeber {
         const r = this.runde();
         const spieler = r ? Object.values(r.spieler).filter((s) => !s.zusammengefuehrtIn && !s.ausgeblendet).map((s) => ({ id: s.id, name: s.name })) : [];
         const sitzt = fuer !== null && this.bestaetigt.has(fuer) && this.z.plaetze[fuer - 1].spielerId !== null;
-        const name = (id) => (id ? (id.startsWith("ki-") ? `KI ${id.slice(3)}` : r?.spieler[id]?.name ?? "?") : null);
+        const name = (id) => (id ? (id.startsWith("ki-") ? `KI ${id.slice(3)}` : hatSpieler(r?.spieler, id) ? r.spieler[id].name : "?") : null);
         const zustand = (s) => (!s.spielerId ? "frei" : this.bestaetigt.has(s.platz) ? (this.wackelt.has(s.platz) ? "wackelt" : "da") : "weg");
         const w = this.z.wahl;
         return {
             tischId: this.z.tischId, rundeId: this.o.rundeId, rundenName: r?.name ?? "", sitzungId: this.z.sitzungId,
+            nummer: this.z.nummer ?? 1, gastgeberSchluessel: this.o.schluessel ?? null,
             gastgeberName: name(this.z.plaetze[this.z.eigenerPlatz - 1].spielerId) ?? "",
             gastgeberGeraet: this.o.geraet, gastgeberPlatz: this.z.eigenerPlatz,
             profil: this.o.profil, spieler,
-            plaetze: this.z.plaetze.map((s) => ({
-                platz: s.platz, spielerId: s.spielerId, name: name(s.spielerId), verbunden: this.verbunden(s.platz),
-                zustand: zustand(s), wegSeit: zustand(s) === "weg" ? s.wegSeit ?? null : null,
-                zurueckgeholt: zustand(s) === "weg" && this.kanaele.has(s.platz),
-                ki: s.ki ?? null,
-            })),
+            plaetze: this.z.plaetze.map((s) => {
+                const k = this.kanaele.get(s.platz);
+                if (k && this.raumKanaele.has(k) && s.platz !== this.z.eigenerPlatz)
+                    this.ueberInternet.add(s.platz);
+                return {
+                    platz: s.platz, spielerId: s.spielerId, name: name(s.spielerId), verbunden: this.verbunden(s.platz),
+                    zustand: zustand(s), wegSeit: zustand(s) === "weg" ? s.wegSeit ?? null : null,
+                    zurueckgeholt: zustand(s) === "weg" && this.kanaele.has(s.platz),
+                    ki: s.ki ?? null,
+                    ueberInternet: this.ueberInternet.has(s.platz),
+                    schluessel: s.schluessel ?? null,
+                    tokenHash: s.tokenHash ?? null,
+                };
+            }),
             frage: this.z.frage ?? null,
             wahl: w ? { platz: w.platz, wahl: w.wahl, bis: w.zeit + ZURUECKNEHMEN_MS } : null,
-            wechsel: this.wechsel ? { platz: this.wechsel.platz } : null,
+            wechsel: this.wechsel ? {
+                platz: this.wechsel.platz, bestaetigtVon: this.wechsel.bestaetigtVon ?? null,
+                bis: this.wechsel.bestaetigtVon && this.wechsel.seit !== undefined ? this.wechsel.seit + WECHSEL_WARTEN_MS : null,
+            } : null,
             ersatzFuer: this.z.ersatzFuer ?? null,
             beendet: this.z.beendet ?? false,
             raum: sitzt ? this.z.raum ?? null : null,
@@ -330,13 +441,34 @@ export class Gastgeber {
      * Spec 017: Der Gastgeber beendet den Abend für alle. Wie die gemeinsame Wahl „Abend beenden“ (Spec 012): Alle sehen
      * „Abend beendet“, das laufende Spiel zählt nicht, der Abend bleibt bis zur Abrechnung offen.
      */
-    async beendeAbend() {
+    beendeAbend() {
+        return this.nacheinander(() => this.beendeAbendJetzt());
+    }
+    async beendeAbendJetzt() {
         if (!this.z.sitzungId || this.z.beendet)
             return;
+        await this.laufendesSpielSchliessen();
         this.z.beendet = true;
         this.eintragVon = null;
         await this.merke();
         this.anAlleTisch();
+        // Spec 021 E: Alle noch verbundenen Gäste bekommen vor dem Schließen die übrigen Ereignisse der Runde.
+        for (const p of PLAETZE)
+            this.sendeRunde(p);
+    }
+    /**
+     * Spec 021 E: Ein laufendes Spiel zählt beim Beenden nicht. Es steht als „neu gegeben (Abend beendet)“ samt Offenlegung
+     * im Strom, wie jedes andere neu gegebene Spiel – beim Knopf des Gastgebers und bei der gemeinsamen Wahl (Spec 012).
+     */
+    async laufendesSpielSchliessen() {
+        const s = this.z.spiel;
+        const sitzungId = this.z.sitzungId;
+        if (!s || !sitzungId || s.phase === "ende" || s.phase === "neuGemischt")
+            return;
+        const ok = await this.transaktion(async () => await this.erzeuge("spielNeuGegeben", { nr: s.spielNr, grund: "Abend beendet" }, sitzungId)
+            && await this.speichereEngine([offenlegen({ ...s, phase: "neuGemischt" })]));
+        if (ok)
+            this.z.spiel = null;
     }
     /** Spec 016: Lief an diesem Abend schon ein Spiel am Tisch? Ohne Abend: ja (dann gibt es nichts „noch nicht da“). */
     schonLive() {
@@ -360,7 +492,10 @@ export class Gastgeber {
         this.anAlleTisch();
     }
     /** Der Gastgeber schreibt mit echten Karten weiter: kein Austeilen mehr, die anderen sehen den Hinweis. */
-    async mitEchtenKartenWeiter() {
+    mitEchtenKartenWeiter() {
+        return this.nacheinander(() => this.mitEchtenKartenWeiterJetzt());
+    }
+    async mitEchtenKartenWeiterJetzt() {
         if (!this.eintragenMoeglich())
             return "Das geht nur zwischen zwei Spielen und nur ohne KI am Tisch.";
         this.z.schreiberWeiter = true;
@@ -406,7 +541,10 @@ export class Gastgeber {
     }
     // ---------- Ablauf ----------
     /** Startet den Abend, sobald vier sitzen: `sitzungBegonnen` (modus direkt) und das erste Spiel. */
-    async starte() {
+    starte() {
+        return this.nacheinander(() => this.starteJetzt());
+    }
+    async starteJetzt() {
         if (!this.alleSitzen())
             return "Es sitzen noch nicht alle vier.";
         if (this.z.sitzungId && this.z.spiel)
@@ -433,7 +571,10 @@ export class Gastgeber {
             : { platz: s.platz, art: "mensch", spielerId: s.spielerId }));
     }
     /** Nächstes Spiel (nur der Gastgeber). Vorhand und Nummer kommen aus der Projektion. */
-    async naechstesSpiel() {
+    naechstesSpiel() {
+        return this.nacheinander(() => this.naechstesSpielJetzt());
+    }
+    async naechstesSpielJetzt() {
         if (!this.z.sitzungId || this.z.beendet || this.z.schreiberWeiter || this.eintragVon !== null || (this.z.spiel && this.z.spiel.phase !== "ende"))
             return;
         await this.teileAus();
@@ -472,14 +613,18 @@ export class Gastgeber {
             const sitzung = this.sitzung();
             const plaetze = this.z.plaetze.map((s) => s.spielerId);
             const { spiel, ereignisse } = neuesSpiel(this.o.profil, plaetze, sitzung.naechsteVorhand, this.o.seed?.() ?? neuerSeed(), sitzung.naechsteNr);
+            if (!await this.speichereEngine(ereignisse))
+                throw new Error("Das Austeilen konnte nicht gespeichert werden.");
             this.z.spiel = spiel;
-            await this.speichereEngine(ereignisse);
             if (spiel.phase !== "neuGemischt")
                 break;
             // Neu mischen (z. B. 5 Könige): alle sehen den Grund, dann wird sofort neu gegeben. Die Vorhand bleibt.
             const grund = ereignisse.find((e) => e.typ === "spielNeuGegeben")?.daten["grund"];
             await this.speichereEngine([offenlegen(spiel)]);
-            this.anAlle({ t: "hinweis", text: `Neu gemischt: ${String(grund)}` });
+            // Spec 024 (Erstnutzer): Bei „kein Trumpf“ sagen, wer – das Blatt wird ohnehin neu gegeben und offengelegt.
+            const ohne = grund === "kein Trumpf" ? spiel.startHaende.findIndex((h) => !h.some((k) => istTrumpf(k))) : -1;
+            const wer = ohne >= 0 ? this.tischInfo(null).plaetze[ohne]?.name : null;
+            this.anAlle({ t: "hinweis", text: wer ? `Neu gemischt: ${wer} hat keinen Trumpf` : `Neu gemischt: ${String(grund)}` });
         }
         await this.nachZug();
     }
@@ -504,10 +649,17 @@ export class Gastgeber {
     }
     // ---------- Uhr (Spec 012) ----------
     /** Regelmäßig aufrufen (UI: jede Sekunde; Tests: mit eigener Uhr). Stellt die gemeinsame Frage und führt Wahlen aus. */
-    async tick() {
+    tick() {
+        return this.nacheinander(() => this.tickJetzt());
+    }
+    async tickJetzt() {
         if (this.abgegeben)
             return;
         const jetzt = this.jetzt();
+        this.fristen(jetzt);
+        const wch = this.wechsel;
+        if (wch?.bestaetigtVon && wch.seit !== undefined && jetzt - wch.seit >= WECHSEL_WARTEN_MS)
+            await this.wechselVollziehen();
         const w = this.z.wahl;
         if (w && jetzt - w.zeit >= ZURUECKNEHMEN_MS)
             return this.fuehreWahlAus(w.wahl);
@@ -522,6 +674,45 @@ export class Gastgeber {
             await this.merke();
             this.anAlleTisch();
         }
+    }
+    /**
+     * Spec 021 B/G5: Offene Kanäle ohne bestätigten Platz (Link geöffnet ohne Wahl, Einladung, Vorraum, Gerätewechsel,
+     * Einladung an einen KI-Platz) halten höchstens OHNE_PLATZ_MS. Danach sind sie zu.
+     */
+    fristen(jetzt) {
+        const wartend = new Set([
+            ...[...this.kanaele].filter(([p, k]) => p !== this.z.eigenerPlatz && !this.bestaetigt.has(p) && !this.kis.has(p) && k.offen).map(([, k]) => k),
+            ...[...this.kiEinladungen.keys()].filter((k) => k.offen),
+            ...[...this.vorraum].filter((k) => k.offen),
+            ...(this.wechsel?.kanal.offen ? [this.wechsel.kanal] : []),
+        ]);
+        for (const k of [...this.ohnePlatzSeit.keys()])
+            if (!wartend.has(k))
+                this.ohnePlatzSeit.delete(k);
+        let geaendert = false;
+        for (const k of wartend) {
+            const seit = this.ohnePlatzSeit.get(k);
+            if (seit === undefined) {
+                this.ohnePlatzSeit.set(k, jetzt);
+                continue;
+            }
+            if (jetzt - seit < OHNE_PLATZ_MS)
+                continue;
+            this.ohnePlatzSeit.delete(k);
+            k.senden({ t: "abgelehnt", grund: ABGELAUFEN });
+            for (const [p, x] of this.kanaele)
+                if (x === k)
+                    this.kanaele.delete(p);
+            this.kiEinladungen.delete(k);
+            this.vorraum.delete(k);
+            if (this.wechsel?.kanal === k)
+                this.wechsel = null;
+            // Erst die Meldung ankommen lassen, dann schließen (sofortiges Schließen verwirft, was noch unterwegs ist).
+            setTimeout(() => k.schliessen(), 1000);
+            geaendert = true;
+        }
+        if (geaendert)
+            this.anAlleTisch();
     }
     async fuehreWahlAus(wahl) {
         const frage = this.z.frage;
@@ -547,8 +738,12 @@ export class Gastgeber {
         }
         if (wahl === "ersatz")
             this.z.ersatzFuer = frage.platz;
-        if (wahl === "beenden")
+        if (wahl === "beenden") {
+            await this.laufendesSpielSchliessen();
             this.z.beendet = true;
+            for (const p of PLAETZE)
+                this.sendeRunde(p);
+        }
         if (wahl === "neuGeben" && this.z.sitzungId && this.z.spiel) {
             const spiel = this.z.spiel;
             await this.erzeuge("spielNeuGegeben", { nr: spiel.spielNr, grund: "Spieler weg" }, this.z.sitzungId);
@@ -564,17 +759,42 @@ export class Gastgeber {
         this.anAlleTisch();
     }
     // ---------- Nachrichten ----------
-    async nimm(kanal, n) {
+    nimm(kanal, n) {
+        return this.nacheinander(() => this.nimmJetzt(kanal, n));
+    }
+    async nimmJetzt(kanal, n) {
         if (this.abgegeben)
             return;
         if (this.wechsel?.kanal === kanal)
             return; // wartet auf Bestätigung
+        if (this.vorraum.has(kanal))
+            return this.imVorraum(kanal, n);
         const platz = [...this.kanaele].find(([, k]) => k === kanal)?.[0] ?? this.kiEinladungen.get(kanal);
         if (platz === undefined)
             return;
         const sitz = this.z.plaetze[platz - 1];
-        if (n.t === "rolle")
-            return; // Raum-Handschlag (Spec 030), schon erledigt
+        const t = n?.t;
+        // Spec 021 G: Auf dem QR-Weg fragt der Gast hier nach dem Nachweis (im Raum beantwortet ihn gastgeberImRaum).
+        if (t === "frage") {
+            const zahl = (this.fragen.get(kanal) ?? 0) + 1;
+            this.fragen.set(kanal, zahl);
+            if (zahl <= 3 && !this.raumKanaele.has(kanal) && this.o.signiere && this.o.schluessel) {
+                const signiere = this.o.signiere;
+                await beantworteFrage(kanal, n, { tischId: this.z.tischId, nummer: () => this.nummer, schluessel: this.o.schluessel, signiere });
+            }
+            return;
+        }
+        if (t === "rolle" || t === "beweis")
+            return; // Raum-Handschlag (Spec 030, 021 G), schon erledigt
+        // Spec 021 A: feste Form, sonst nur dem Absender ablehnen; der Zustand bleibt unverändert.
+        if (!pruefeAnGastgeber(n)) {
+            kanal.senden({ t: "abgelehnt", grund: UNVERSTANDEN });
+            return;
+        }
+        if (n.t === "schluessel") {
+            this.merkeSchluessel(kanal, n.s);
+            return;
+        }
         if (n.t === "version") {
             if (this.o.version && n.v !== this.o.version) {
                 kanal.senden({ t: "hinweis", text: "Dein Gerät hat eine andere Version als der Gastgeber. Bitte beide die App neu laden." });
@@ -587,22 +807,35 @@ export class Gastgeber {
             return;
         if (n.t === "hallo") {
             // Platz zurück mit Token (netz-sicherheit, Regel 6). Ein fremdes oder falsches Token bringt nichts.
-            const mitToken = n.token ? this.z.plaetze.find((s) => s.token === n.token) : undefined;
+            const mitToken = n.token ? await this.platzMitToken(n.token) : undefined;
             if (mitToken?.ki === "fuer") {
                 this.kiEinladungen.delete(kanal);
                 if (this.kanaele.get(platz) === kanal) {
                     this.kanaele.delete(platz);
                     this.bestaetigt.delete(platz);
                 }
+                this.inhaberZurueck(mitToken.platz);
                 return this.zurueckZurKi(mitToken.platz, kanal);
             }
             if (mitToken) {
                 if (mitToken.platz !== platz) {
                     this.kanaele.delete(platz);
                     this.bestaetigt.delete(platz);
-                    this.kanaele.get(mitToken.platz)?.schliessen();
+                    // Spec 021 G5: Ein vorläufiger Gast auf dem Zielplatz wird nicht verdrängt, er tauscht. Nur ein Gerät, das dort
+                    // bestätigt saß, macht dem Besitzer des Tokens Platz.
+                    const dort = this.kanaele.get(mitToken.platz);
+                    if (dort && !this.bestaetigt.has(mitToken.platz)) {
+                        this.kanaele.set(platz, dort);
+                        this.verteilt.set(platz, 0);
+                        this.sende(platz, { t: "tisch", tisch: this.tischInfo(platz) });
+                    }
+                    else
+                        dort?.schliessen();
                     this.kanaele.set(mitToken.platz, kanal);
                 }
+                // Spec 021 G3: Bei jeder Rückkehr ein neues Token.
+                await this.neuesTokenFuer(mitToken);
+                this.inhaberZurueck(mitToken.platz);
                 await this.platzZurueck(mitToken.platz);
             }
             else {
@@ -640,15 +873,18 @@ export class Gastgeber {
             return this.benenneUm(platz, n.name);
         // Abgleich erst, wenn der Platz bestätigt ist (Spec 030).
         if (n.t === "ergaenzung")
-            return this.ergaenze(platz, n.ereignisse);
+            return this.ergaenze(platz, n.ereignisse, n.fertig === true);
         if (n.t === "wahl") {
             // Alle verbliebenen Spieler gleichberechtigt; die erste Wahl gilt (netz-sicherheit, Wiederverbinden Regel 8).
             if (!this.z.frage || this.z.frage.platz === platz)
                 return;
             if (this.z.wahl)
                 return this.sende(platz, { t: "abgelehnt", grund: "Es hat schon jemand gewählt." });
-            this.z.wahl = { platz, wahl: n.wahl, zeit: this.jetzt() };
-            await this.erzeuge("entscheidung", { spielerId: sitz.spielerId, frage: "platzVerwaist", platz: this.z.frage.platz, wahl: n.wahl }, this.z.sitzungId);
+            const zeit = this.jetzt();
+            if (!await this.erzeuge("entscheidung", { spielerId: sitz.spielerId, frage: "platzVerwaist", platz: this.z.frage.platz, wahl: n.wahl }, this.z.sitzungId)) {
+                return this.sende(platz, { t: "abgelehnt", grund: "Die Wahl konnte nicht gespeichert werden." });
+            }
+            this.z.wahl = { platz, wahl: n.wahl, zeit };
             await this.merke();
             return this.anAlleTisch();
         }
@@ -656,27 +892,38 @@ export class Gastgeber {
             const w = this.z.wahl;
             if (!w || w.platz !== platz || !this.z.frage)
                 return;
+            if (!await this.erzeuge("entscheidung", { spielerId: sitz.spielerId, frage: "platzVerwaist", platz: this.z.frage.platz, wahl: w.wahl, zurueckgenommen: true }, this.z.sitzungId))
+                return;
             this.z.wahl = null;
-            await this.erzeuge("entscheidung", { spielerId: sitz.spielerId, frage: "platzVerwaist", platz: this.z.frage.platz, wahl: w.wahl, zurueckgenommen: true }, this.z.sitzungId);
             await this.merke();
             return this.anAlleTisch();
         }
         if (n.t === "bestaetige") {
+            // Spec 025: Die Bestätigung gilt erst nach WECHSEL_WARTEN_MS (tick); bis dahin sehen alle sie und können ablehnen.
+            const w = this.wechsel;
+            if (!w || w.platz !== n.platz || w.platz === platz || w.bestaetigtVon)
+                return;
+            w.bestaetigtVon = platz;
+            w.seit = this.jetzt();
+            // Das wartende Gerät erfährt, dass es gleich weitergeht.
+            const wer = this.tischInfo(null).plaetze[platz - 1]?.name ?? "Ein Mitspieler";
+            w.kanal.senden({ t: "hinweis", text: `${wer} hat bestätigt. In ${WECHSEL_WARTEN_MS / 1000} s spielst du weiter.` });
+            return this.anAlleTisch();
+        }
+        if (n.t === "bestaetigungZurueck") {
+            const w = this.wechsel;
+            if (!w || w.platz !== n.platz || w.bestaetigtVon !== platz)
+                return;
+            w.bestaetigtVon = null;
+            delete w.seit;
+            return this.anAlleTisch();
+        }
+        if (n.t === "lehneAb") {
             const w = this.wechsel;
             if (!w || w.platz !== n.platz || w.platz === platz)
                 return;
-            this.wechsel = null;
-            const ziel = this.z.plaetze[w.platz - 1];
-            // Das alte Gerät verliert seinen Platz: neues Token.
-            ziel.token = neuesToken();
-            if (this.z.sitzungId)
-                await this.erzeuge("geraetGewechselt", { platz: w.platz, spielerId: ziel.spielerId }, this.z.sitzungId);
-            if (ziel.ki === "fuer")
-                return this.zurueckZurKi(w.platz, w.kanal);
-            this.kanaele.get(w.platz)?.schliessen();
-            this.kanaele.set(w.platz, w.kanal);
-            await this.platzZurueck(w.platz, false);
-            return;
+            this.wechselBeenden("Die Anfrage wurde abgelehnt. Frag am Tisch nach, warum.");
+            return this.anAlleTisch();
         }
         if (n.t === "aktion") {
             const s = this.z.spiel;
@@ -691,11 +938,15 @@ export class Gastgeber {
                 this.sende(platz, { t: "abgelehnt", grund: r.grund });
                 return this.sendeSicht(platz);
             }
-            this.z.spiel = r.spiel;
             const neu = [...r.ereignisse];
             if (r.spiel.phase === "ende" || r.spiel.phase === "neuGemischt")
                 neu.push(offenlegen(r.spiel));
-            await this.speichereEngine(neu);
+            // Spec 021 A: Erst wenn alle Ereignisse gebaut und gespeichert sind, gilt der neue Spielzustand.
+            if (!await this.speichereEngine(neu)) {
+                this.sende(platz, { t: "abgelehnt", grund: "Dieser Zug konnte nicht gespeichert werden." });
+                return this.sendeSicht(platz);
+            }
+            this.z.spiel = r.spiel;
             if (r.spiel.phase === "neuGemischt") {
                 const grund = r.ereignisse.find((e) => e.typ === "spielNeuGegeben")?.daten["grund"];
                 this.anAlle({ t: "hinweis", text: `Neu gemischt: ${String(grund)}` });
@@ -712,7 +963,7 @@ export class Gastgeber {
             return;
         if (!name || name.length > 24)
             return this.sende(platz, { t: "abgelehnt", grund: "Bitte einen Namen mit 1 bis 24 Zeichen." });
-        if (this.runde()?.spieler[sitz.spielerId]?.name === name)
+        if (hatSpieler(this.runde()?.spieler, sitz.spielerId) && this.runde().spieler[sitz.spielerId].name === name)
             return;
         if (!await this.erzeuge("spielerUmbenannt", { spielerId: sitz.spielerId, name }, null))
             return this.sende(platz, { t: "abgelehnt", grund: "Der Name konnte nicht gespeichert werden." });
@@ -761,18 +1012,22 @@ export class Gastgeber {
             if (this.kanaele.get(platz) === kanal)
                 this.kanaele.delete(platz);
             this.kiEinladungen.delete(kanal);
-            if (kiFuerIhn.token === null)
-                return this.zurueckZurKi(kiFuerIhn.platz, kanal);
+            if (this.wechselBelegt(kanal))
+                return;
             this.wechsel = { platz: kiFuerIhn.platz, kanal };
             kanal.senden({ t: "hinweis", text: "Ein anderer Spieler bestätigt gleich, dass du es bist." });
             return this.anAlleTisch();
         }
         if (spielerId && sitz.spielerId === spielerId && !this.bestaetigt.has(platz)) {
-            if (sitz.token === null) {
-                // Nach einer ungeplanten Übernahme kennt der neue Gastgeber keine Tokens: die Wahl genügt.
-                sitz.token = neuesToken();
+            // Spec 021 G3: Die Namenswahl allein genügt nie für einen besetzten Platz, auch nicht nach einer Übernahme: Wer kein
+            // passendes Token hat (das kommt mit „hallo“), braucht die Bestätigung eines anderen Spielers. Ein Platz, auf dem noch
+            // nie ein Gerät saß (kein Token, kein Hash – z. B. ein im Schreiber begonnener Abend), ist für ihn reserviert.
+            if (sitz.token === null && !sitz.tokenHash) {
+                await this.neuesTokenFuer(sitz);
                 return this.platzZurueck(platz);
             }
+            if (this.wechselBelegt(kanal))
+                return;
             this.kanaele.delete(platz);
             this.wechsel = { platz, kanal };
             kanal.senden({ t: "hinweis", text: "Ein anderer Spieler bestätigt gleich, dass du es bist." });
@@ -784,13 +1039,14 @@ export class Gastgeber {
                 spielerId = (await neuerSpieler()) ?? undefined;
             if (!spielerId)
                 return;
-            if (!this.runde()?.spieler[spielerId])
+            if (!hatSpieler(this.runde()?.spieler, spielerId))
                 return kanal.senden({ t: "abgelehnt", grund: "Diesen Spieler gibt es in der Runde nicht." });
             if (this.z.plaetze.some((s) => s.spielerId === spielerId))
                 return kanal.senden({ t: "abgelehnt", grund: "Dieser Spieler sitzt schon am Tisch." });
             const von = sitz.spielerId;
             sitz.spielerId = spielerId;
-            sitz.token = neuesToken();
+            sitz.schluessel = null;
+            await this.neuesTokenFuer(sitz);
             sitz.wegSeit = null;
             this.z.ersatzFuer = null;
             if (this.z.spiel)
@@ -801,8 +1057,10 @@ export class Gastgeber {
                 await this.erzeuge("plaetzeGeaendert", { plaetze: this.platzListe(), abSpiel: nr }, this.z.sitzungId);
             }
             this.bestaetigt.add(platz);
+            this.uebernimmSchluessel(platz);
             this.sende(platz, { t: "sitzt", platz, token: sitz.token });
             this.sendeBestand(platz);
+            this.sendeRunde(platz);
             await this.nachZug();
             return this.anAlleTisch();
         }
@@ -812,15 +1070,19 @@ export class Gastgeber {
             spielerId = (await neuerSpieler()) ?? undefined;
         if (!spielerId)
             return;
-        if (!this.runde()?.spieler[spielerId])
+        if (!hatSpieler(this.runde()?.spieler, spielerId))
             return kanal.senden({ t: "abgelehnt", grund: "Diesen Spieler gibt es in der Runde nicht." });
         if (this.z.plaetze.some((s) => s.spielerId === spielerId))
             return kanal.senden({ t: "abgelehnt", grund: "Dieser Spieler sitzt schon am Tisch." });
         sitz.spielerId = spielerId;
-        sitz.token = neuesToken();
+        await this.neuesTokenFuer(sitz);
         this.bestaetigt.add(platz);
+        this.uebernimmSchluessel(platz);
         this.sende(platz, { t: "sitzt", platz, token: sitz.token });
         this.sendeBestand(platz);
+        // Spec 021: Wer neu sitzt, hat die Runde sofort (ohne das laufende Spiel). Sonst fehlte sie ihm bei einer Übernahme im
+        // ersten Spiel („Runde nicht gefunden“).
+        this.sendeRunde(platz);
         await this.merke();
         this.anAlleTisch();
     }
@@ -829,6 +1091,7 @@ export class Gastgeber {
         const sitz = this.z.plaetze[platz - 1];
         const warWeg = sitz.wegSeit !== undefined && sitz.wegSeit !== null;
         this.bestaetigt.add(platz);
+        this.uebernimmSchluessel(platz);
         this.verteilt.set(platz, 0);
         sitz.wegSeit = null;
         if (this.z.frage?.platz === platz) {
@@ -870,46 +1133,223 @@ export class Gastgeber {
             const bis = start >= 0 ? start : this.ereignisse.length;
             const ab = this.verteilt.get(p) ?? 0;
             if (ab < bis)
-                this.sende(p, { t: "runde", ereignisse: this.ereignisse.slice(ab, bis).filter((e) => e.runde === this.o.rundeId) });
+                this.sendeInPaketen(p, this.ereignisse.slice(ab, bis).filter((e) => e.runde === this.o.rundeId));
             this.verteilt.set(p, Math.max(ab, bis));
             return;
         }
         const ab = this.verteilt.get(p) ?? 0;
-        this.sende(p, { t: "runde", ereignisse: this.ereignisse.slice(ab).filter((e) => e.runde === this.o.rundeId) });
+        this.sendeInPaketen(p, this.ereignisse.slice(ab).filter((e) => e.runde === this.o.rundeId));
         this.verteilt.set(p, this.ereignisse.length);
+    }
+    /** Spec 021 B: Eine Nachricht bleibt unter 256 KB; die Runde geht deshalb in Paketen (leer: eine leere Nachricht). */
+    sendeInPaketen(p, liste) {
+        for (let i = 0; i < liste.length || i === 0; i += PAKET)
+            this.sende(p, { t: "runde", ereignisse: liste.slice(i, i + PAKET) });
     }
     // ---------- Abgleich (Spec 030) ----------
     /** Wer sitzt, erfährt, welche Ereignisse der Runde der Gastgeber schon hat, und schickt den Rest. */
     sendeBestand(platz) {
         if (this.kis.has(platz) || platz === this.z.eigenerPlatz)
             return;
-        this.sende(platz, { t: "bestand", ids: this.ereignisse.filter((e) => e.runde === this.o.rundeId).map((e) => e.id) });
+        const eigene = this.ereignisse.filter((e) => e.runde === this.o.rundeId);
+        const ids = eigene.map((e) => e.id);
+        // Spec 021 G4: Ein Abgleich je Platzbestätigung, und nur für Abende, die der Gastgeber noch gar nicht kennt.
+        this.abgleich.set(platz, {
+            bekannteSitzungen: new Set(eigene.filter((e) => (e.typ === "sitzungBegonnen" || e.typ === "wizardPartieBegonnen") && e.sitzung).map((e) => e.sitzung)),
+            anzahl: 0, zeichen: 0, uebernommen: 0,
+        });
+        for (let i = 0; i < ids.length || i === 0; i += ID_PAKET) {
+            this.sende(platz, { t: "bestand", ids: ids.slice(i, i + ID_PAKET), ...(i + ID_PAKET < ids.length ? { weiter: true } : {}) });
+        }
     }
     /**
      * Ergänzung eines Mitspielers übernehmen: nur Ereignisse dieser Runde mit gültiger Form, die der Gastgeber noch nicht
      * hat, und nie etwas aus der laufenden Sitzung (die schreibt nur der Gastgeber).
      */
-    async ergaenze(platz, ereignisse) {
-        if (!Array.isArray(ereignisse))
+    async ergaenze(platz, ereignisse, fertig) {
+        const a = this.abgleich.get(platz);
+        // Spec 021 G4: nur als Antwort auf `bestand`; danach (fertig) bis zur nächsten Platzbestätigung nichts mehr.
+        if (!a || !Array.isArray(ereignisse))
             return;
+        let zeichen;
+        try {
+            zeichen = JSON.stringify(ereignisse).length;
+        }
+        catch {
+            return this.abgleichEnde(platz);
+        }
+        if (a.anzahl + ereignisse.length > MAX_ABGLEICH || a.zeichen + zeichen > MAX_ABGLEICH_ZEICHEN)
+            return this.abgleichEnde(platz);
+        a.anzahl += ereignisse.length;
+        a.zeichen += zeichen;
         const bekannt = new Set(this.ereignisse.map((e) => e.id));
         const neu = [];
-        for (const e of ereignisse.slice(0, 5000)) {
-            if (pruefeForm(e).length > 0)
+        for (const e of ereignisse) {
+            if (pruefeForm(e).length > 0 || !wirdAusgewertet(e))
                 continue;
             const x = e;
             if (x.runde !== this.o.rundeId || bekannt.has(x.id) || (this.z.sitzungId !== null && x.sitzung === this.z.sitzungId))
                 continue;
+            // Nur Spieler anlegen und ganze Abende, die der Gastgeber noch nicht kennt – keine Umbenennung, Zusammenführung,
+            // Korrektur oder Verwerfen bekannter Abende und Spiele.
+            // Spieler anlegen nur mit neuer, sauberer ID: Eine bekannte ID würde den Namen überschreiben (wie eine Umbenennung).
+            const neuerSpieler = x.typ === "spielerAngelegt" && SPIELER_ID.test(String(x.daten.spielerId))
+                && !hatSpieler(this.runde()?.spieler, String(x.daten.spielerId))
+                && !neu.some((y) => y.typ === "spielerAngelegt" && y.daten.spielerId === x.daten.spielerId);
+            const erlaubt = neuerSpieler || (SITZUNGS_TYPEN.has(x.typ) && !!x.sitzung && !a.bekannteSitzungen.has(x.sitzung));
+            if (!erlaubt)
+                continue;
             bekannt.add(x.id);
             neu.push(x);
         }
-        void platz;
-        if (neu.length === 0)
+        if (neu.length > 0) {
+            this.ereignisse.push(...neu);
+            this.projektion = null;
+            // Vor dem Warten zählen: Pakete laufen gleichzeitig, und ein späteres kann den Abgleich schon schließen.
+            a.uebernommen += neu.length;
+            try {
+                await this.o.speichere(neu);
+            }
+            catch {
+                const ids = new Set(neu.map((e) => e.id));
+                this.ereignisse = this.ereignisse.filter((e) => !ids.has(e.id));
+                this.projektion = null;
+                a.uebernommen -= neu.length;
+                return this.abgleichEnde(platz);
+            }
+            this.geaendert();
+        }
+        if (fertig)
+            this.abgleichEnde(platz);
+    }
+    /** Abgleich zu; wenn etwas übernommen wurde, sieht der Gastgeber es (Spec 021 G4). */
+    abgleichEnde(platz) {
+        const a = this.abgleich.get(platz);
+        this.abgleich.delete(platz);
+        if (!a || a.uebernommen === 0)
             return;
-        this.ereignisse.push(...neu);
-        this.projektion = null;
-        await this.o.speichere(neu);
-        this.geaendert();
+        const wer = this.tischInfo(null).plaetze[platz - 1]?.name ?? "einem Mitspieler";
+        this.sende(this.z.eigenerPlatz, { t: "hinweis", text: `${a.uebernommen} ${a.uebernommen === 1 ? "Eintrag" : "Einträge"} von ${wer} übernommen` });
+    }
+    // ---------- Spec 021 G: Token, Schlüssel, Vorraum ----------
+    /** Neues Rückkehr-Token für einen Platz; der Hash steht in der Tisch-Info (für einen Nachfolger nach einer Übernahme). */
+    async neuesTokenFuer(sitz) {
+        const token = neuesToken();
+        sitz.token = token;
+        sitz.tokenHash = await tokenHash(token);
+    }
+    /** Zu welchem Platz passt dieses Token? Mit dem Token selbst oder (nach einer Übernahme) über seinen Hash. */
+    async platzMitToken(token) {
+        const direkt = this.z.plaetze.find((s) => s.token === token);
+        if (direkt)
+            return direkt;
+        const h = await tokenHash(token);
+        return this.z.plaetze.find((s) => !s.token && !!s.tokenHash && s.tokenHash === h);
+    }
+    merkeSchluessel(kanal, schluessel) {
+        this.kanalSchluessel.set(kanal, schluessel);
+        const platz = [...this.kanaele].find(([, k]) => k === kanal)?.[0];
+        if (platz !== undefined && this.bestaetigt.has(platz)) {
+            this.uebernimmSchluessel(platz);
+            void this.merke();
+            this.anAlleTisch();
+        }
+    }
+    /** Der Schlüssel des Kanals, der jetzt auf dem Platz sitzt, gehört ab jetzt zum Platz. */
+    uebernimmSchluessel(platz) {
+        const k = this.kanaele.get(platz);
+        const sitz = this.z.plaetze[platz - 1];
+        if (platz === this.z.eigenerPlatz || sitz.ki)
+            return;
+        sitz.schluessel = (k && this.kanalSchluessel.get(k)) ?? null;
+    }
+    /** Spec 025: Nach der Wartezeit übernimmt das neue Gerät den Platz; das alte verliert ihn (neues Token). */
+    async wechselVollziehen() {
+        const w = this.wechsel;
+        if (!w)
+            return;
+        // Sitzt der Inhaber inzwischen wieder (oder wartet er aufs Stichende, während die KI spielt), verfällt die Anfrage.
+        if (this.bestaetigt.has(w.platz) && !this.kis.has(w.platz) || this.wartend.has(w.platz)) {
+            return this.inhaberZurueck(w.platz);
+        }
+        this.wechsel = null;
+        this.vorraum.delete(w.kanal);
+        const ziel = this.z.plaetze[w.platz - 1];
+        await this.neuesTokenFuer(ziel);
+        if (this.z.sitzungId)
+            await this.erzeuge("geraetGewechselt", { platz: w.platz, spielerId: ziel.spielerId }, this.z.sitzungId);
+        if (ziel.ki === "fuer")
+            return this.zurueckZurKi(w.platz, w.kanal);
+        this.kanaele.get(w.platz)?.schliessen();
+        this.kanaele.set(w.platz, w.kanal);
+        await this.platzZurueck(w.platz, false);
+    }
+    /** Spec 025: Anfrage beenden (abgelehnt, oder der Inhaber ist zurück); das neue Gerät erfährt warum. */
+    wechselBeenden(grund) {
+        const w = this.wechsel;
+        if (!w)
+            return;
+        this.wechsel = null;
+        w.kanal.senden({ t: "abgelehnt", grund });
+        // Das Gerät hat keinen Platz: Es wartet im Vorraum (bekommt die Tisch-Info, kann es noch einmal versuchen, Frist gilt).
+        // Ohne Obergrenze: Es läuft immer nur ein Wechsel, der Vorraum hat so höchstens ein Gerät mehr als die 4 aus gastAusRaum.
+        if (w.kanal.offen) {
+            this.vorraum.add(w.kanal);
+            w.kanal.senden({ t: "tisch", tisch: this.tischInfo(null) });
+        }
+    }
+    /** Spec 025: Kommt der Inhaber mit Token zurück, hat er Vorrang vor einem laufenden Gerätewechsel. */
+    inhaberZurueck(platz) {
+        if (this.wechsel?.platz !== platz)
+            return;
+        const name = this.tischInfo(null).plaetze[platz - 1]?.name ?? "Der Spieler";
+        this.wechselBeenden(`${name} spielt mit dem bisherigen Gerät weiter. Du kannst diese Seite schließen.`);
+    }
+    /** Spec 021 G5: Läuft schon ein Gerätewechsel, bleibt die ältere Anfrage; die neue wird abgelehnt. */
+    wechselBelegt(kanal) {
+        if (!this.wechsel || this.wechsel.kanal === kanal || !this.wechsel.kanal.offen)
+            return false;
+        kanal.senden({ t: "abgelehnt", grund: "Gerade wartet schon jemand auf Bestätigung. Versuch es gleich noch einmal." });
+        return true;
+    }
+    /** Spec 021 G5: Gast im Vorraum (Tisch voll). Mit Token an den eigenen Platz, mit Namenswahl nur über Bestätigung. */
+    async imVorraum(kanal, roh) {
+        const n = pruefeAnGastgeber(roh);
+        if (!n) {
+            kanal.senden({ t: "abgelehnt", grund: UNVERSTANDEN });
+            return;
+        }
+        if (n.t === "schluessel") {
+            this.kanalSchluessel.set(kanal, n.s);
+            return;
+        }
+        if (n.t === "hallo" && n.token) {
+            const sitz = await this.platzMitToken(n.token);
+            if (!sitz || !this.vorraum.has(kanal))
+                return;
+            this.vorraum.delete(kanal);
+            if (sitz.ki === "fuer") {
+                this.inhaberZurueck(sitz.platz);
+                return this.zurueckZurKi(sitz.platz, kanal);
+            }
+            this.kanaele.get(sitz.platz)?.schliessen();
+            this.kanaele.set(sitz.platz, kanal);
+            await this.neuesTokenFuer(sitz);
+            this.inhaberZurueck(sitz.platz);
+            return this.platzZurueck(sitz.platz);
+        }
+        if (n.t === "platz" && n.spielerId) {
+            const seiner = this.z.plaetze.find((s) => s.spielerId === n.spielerId);
+            if (seiner && seiner.platz !== this.z.eigenerPlatz && !this.bestaetigt.has(seiner.platz)) {
+                if (this.wechselBelegt(kanal))
+                    return;
+                this.wechsel = { platz: seiner.platz, kanal };
+                kanal.senden({ t: "hinweis", text: "Ein anderer Spieler bestätigt gleich, dass du es bist." });
+                return this.anAlleTisch();
+            }
+        }
+        if (n.t === "platz")
+            kanal.senden({ t: "abgelehnt", grund: "Der Tisch ist voll. Frag den Gastgeber, ob ein Platz frei wird." });
     }
     // ---------- Ereignisse ----------
     runde() {
@@ -935,14 +1375,62 @@ export class Gastgeber {
             this.hoechsteSeq = r.wert.seq;
         if (!NUR_PROTOKOLL.has(typ))
             this.projektion = null;
-        await this.o.speichere([r.wert]);
+        if (this.puffer) {
+            this.puffer.push(r.wert);
+            return true;
+        }
+        try {
+            await this.o.speichere([r.wert]);
+        }
+        catch {
+            // Nicht gespeichert: auch im Speicher des Gastgebers nicht (Spec 021 A).
+            this.ereignisse.pop();
+            this.projektion = null;
+            return false;
+        }
         return true;
     }
-    async speichereEngine(liste) {
-        for (const e of liste) {
-            if (!await this.erzeuge(e.typ, e.daten, this.z.sitzungId))
-                throw new Error(`Ereignis ${e.typ} wurde abgelehnt`);
+    /**
+     * Spec 021 A: Mehrere Ereignisse ganz oder gar nicht. Scheitert eins (Form, Speicher), ist keins da: Ereignisliste,
+     * Nummernfolge und Projektion sind wie vorher, der Aufrufer ändert seinen Zustand nicht.
+     */
+    async transaktion(f) {
+        if (this.puffer)
+            return f();
+        const laenge = this.ereignisse.length;
+        const seq = this.hoechsteSeq;
+        this.puffer = [];
+        let ok = false;
+        try {
+            ok = await f();
         }
+        catch {
+            ok = false;
+        }
+        const neu = this.puffer;
+        this.puffer = null;
+        if (ok && neu.length > 0) {
+            try {
+                await this.o.speichere(neu);
+            }
+            catch {
+                ok = false;
+            }
+        }
+        if (!ok) {
+            this.ereignisse.length = laenge;
+            this.hoechsteSeq = seq;
+            this.projektion = null;
+        }
+        return ok;
+    }
+    speichereEngine(liste) {
+        return this.transaktion(async () => {
+            for (const e of liste)
+                if (!await this.erzeuge(e.typ, e.daten, this.z.sitzungId))
+                    return false;
+            return true;
+        });
     }
     // ---------- Senden ----------
     sende(platz, n) {
@@ -958,8 +1446,12 @@ export class Gastgeber {
         this.standGemeldet = JSON.stringify(this.stand());
         for (const p of PLAETZE)
             this.sende(p, { t: "tisch", tisch: this.tischInfo(p) });
-        // Wer auf Bestätigung wartet, sieht den Tisch ebenfalls (ohne Platz und ohne Karten).
+        // Wer auf Bestätigung wartet oder im Vorraum ist, sieht den Tisch ebenfalls (ohne Platz und ohne Karten) – sonst sähe
+        // ein Gast im Vorraum nie, dass ein Platz verwaist ist (Spec 025, E2E).
         this.wechsel?.kanal.senden({ t: "tisch", tisch: this.tischInfo(null) });
+        for (const k of this.vorraum)
+            if (k !== this.wechsel?.kanal)
+                k.senden({ t: "tisch", tisch: this.tischInfo(null) });
         this.geaendert();
     }
     /** Nachrichten an einen Mitspieler entstehen ausschließlich aus sichtFuer(seinPlatz) (netz-sicherheit, Regel 1). */

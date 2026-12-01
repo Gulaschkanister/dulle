@@ -15,7 +15,7 @@ export function tischskizze(runde, reihe, beschriftung) {
     })), h("p", { class: "leise", style: "margin: 0; text-align: center", "aria-live": "polite" }, beschriftung));
 }
 /** Liefert die Knöpfe zur Auswahl. `aendern` bekommt den neuen Zustand. */
-export function spielerWahl(runde, z, aendern, neu) {
+export function spielerWahl(runde, z, aendern, neu, max = 4) {
     const spieler = Object.values(runde.spieler)
         .filter((s) => !s.ausgeblendet && !s.zusammengefuehrtIn)
         .sort((a, b) => a.name.localeCompare(b.name, "de"));
@@ -29,15 +29,15 @@ export function spielerWahl(runde, z, aendern, neu) {
             onclick: () => {
                 if (gewaehlt)
                     aendern({ reihe: z.reihe.filter((x) => x !== s.id), vorhand: 0 });
-                else if (z.reihe.length < 4)
+                else if (z.reihe.length < max)
                     aendern({ ...z, reihe: [...z.reihe, s.id] });
             },
         }, h("span", { class: "kuerzen" }, gewaehlt ? `${idx + 1} · ${kurz[s.id] ?? s.name}` : s.name));
     }), neu ? h("button", { class: "wahl neu", "data-fokus": "sitz-neu", onclick: neu }, "+ Spieler anlegen") : null);
 }
-export function vorhandWahl(runde, z, aendern) {
+export function vorhandWahl(runde, z, aendern, titel = "Wer kommt im ersten Spiel raus?") {
     const kurz = kurzNamen(runde, z.reihe);
-    return h("div", { class: "gruppe" }, h("div", { id: "vorhand-titel", style: "font-size: 14px; font-weight: 600" }, "Wer kommt im ersten Spiel raus?"), h("div", { class: "segment", role: "group", "aria-labelledby": "vorhand-titel" }, z.reihe.map((id, i) => h("button", {
+    return h("div", { class: "gruppe" }, h("div", { id: "vorhand-titel", style: "font-size: 14px; font-weight: 600" }, titel), h("div", { class: "segment", role: "group", "aria-labelledby": "vorhand-titel" }, z.reihe.map((id, i) => h("button", {
         "aria-pressed": String(z.vorhand === i), "data-fokus": `vorhand-${i}`, "aria-label": runde.spieler[id]?.name ?? "?",
         onclick: () => aendern({ ...z, vorhand: i }),
     }, kurz[id] ?? "?"))));

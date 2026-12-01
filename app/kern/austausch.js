@@ -71,6 +71,31 @@ export function vereinige(vorhandeneIds, eingehend) {
     }
     return { neu, vorhanden, unbekannteTypen: neu.filter((e) => !wirdAusgewertet(e)).length };
 }
+/**
+ * Spec 026 (Nachtrag): Eine Runde wird genau einmal angelegt. Ein weiteres `rundeAngelegt` mit anderer ID für eine Runde, die
+ * es hier schon gibt (z. B. aus einer veränderten Sicherung), würde Name oder Spiel umstellen und wird nicht übernommen.
+ * Gilt auch innerhalb der eingehenden Ereignisse: Je Runde zählt das erste.
+ */
+export function ohneZweitesAnlegen(vorher, eingehend) {
+    const angelegt = new Map();
+    for (const e of vorher)
+        if (e.typ === "rundeAngelegt" && !angelegt.has(e.runde))
+            angelegt.set(e.runde, e.id);
+    const behalten = [];
+    let abgelehnt = 0;
+    for (const e of eingehend) {
+        if (e.typ === "rundeAngelegt") {
+            const da = angelegt.get(e.runde);
+            if (da !== undefined && da !== e.id) {
+                abgelehnt++;
+                continue;
+            }
+            angelegt.set(e.runde, e.id);
+        }
+        behalten.push(e);
+    }
+    return { behalten, abgelehnt };
+}
 /** Anzahl widersprüchlicher Stellen über alle Sitzungen einer Ereignismenge. */
 export function zaehleKonflikte(ereignisse) {
     return Object.values(projiziere(ereignisse))

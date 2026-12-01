@@ -11,6 +11,10 @@ export function abendBeginnen(app, teile) {
     const r = app.runde(rundeId);
     if (!r)
         return h("div", { class: "seite" }, kopf("Runde nicht gefunden", null));
+    // Spec 026: Wizard gibt es nur als Schreiber; Doppelkopf-Wege einer Wizard-Runde führen zur Runde.
+    if (r.spiel === "wizard") {
+        return h("div", { class: "seite" }, kopf("Hier wird Wizard gespielt", r.name), h("p", { class: "leise" }, "Wizard spielt ihr mit echten Karten, Dulle schreibt mit. Live am Handy gibt es nur Doppelkopf."), h("a", { class: "knopf haupt", href: `#/runde/${r.id}` }, "Zur Runde"));
+    }
     if (fuerRunde !== rundeId) {
         zustand = { reihe: [], vorhand: 0 };
         fuerRunde = rundeId;

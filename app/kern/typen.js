@@ -7,6 +7,7 @@ export const SITZUNGS_TYPEN = new Set([
     "kartenGegeben", "vorbehalt", "karteGespielt", "angesagt", "stichGewonnen", "spielBeendet", "spielOffengelegt",
     "armutAntwort", "armutGetauscht",
     "spielerGetrennt", "spielerZurueck", "geraetGewechselt", "platzUebernommen", "gastgeberGewechselt", "entscheidung", "kiUebernimmt", "kiGibtAb",
+    "wizardPartieBegonnen", "wizardAngesagt", "wizardRunde", "wizardRundeKorrigiert",
 ]);
 /** Aktuelle Schema-Version, die diese App schreibt und auswertet. */
 export const SCHEMA_VERSION = 1;

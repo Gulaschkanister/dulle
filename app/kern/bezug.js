@@ -1,6 +1,7 @@
 // Bezugsprüfung (Spec 000, Stufe 2): gegen die Projektion. Gilt nur beim Erzeugen auf dem eigenen
 // Gerät, nicht beim Import – dort dürfen Bezüge später nachkommen.
 import { platzSchluessel } from "./typen.js";
+import { pruefeWizardRunde, wizardGeber } from "./wizard.js";
 export function pruefeBezug(typ, daten, k) {
     const d = daten;
     if (typ === "rundeAngelegt")
@@ -44,9 +45,31 @@ export function pruefeBezug(typ, daten, k) {
             return z.aufgehoben ? ["Diese Zusammenführung ist schon aufgehoben."] : [];
         }
         case "sitzungBegonnen":
-            return menschenDa(d["plaetze"], spielerDa);
+            return [...menschenDa(d["plaetze"], spielerDa), ...(runde.spiel === "wizard" ? ["In dieser Runde wird Wizard gespielt."] : [])];
+        case "wizardPartieBegonnen":
+            return [
+                ...(d["spieler"].every(spielerDa) ? [] : ["Ein Spieler der Partie gehört nicht zur Runde."]),
+                ...(runde.spiel === "wizard" ? [] : ["In dieser Runde wird Doppelkopf gespielt."]),
+            ];
+        case "wizardAngesagt":
+        case "wizardRunde":
+        case "wizardRundeKorrigiert":
+            return wizardBezug(typ, d, k.wizard);
         default:
             break;
+    }
+    // Spec 026: Eine Wizard-Partie wird wie ein Abend weitergeschrieben, vorzeitig beendet, wieder aufgenommen oder verworfen.
+    if (k.wizard) {
+        const p = k.wizard;
+        if (typ === "sitzungUebernommen" || typ === "sitzungVerworfen")
+            return [];
+        if (typ === "sitzungAbgeschlossen") {
+            if (p.beendet)
+                return ["Die Partie ist schon zu Ende."];
+            return p.runden.length === 0 ? ["Noch kein Spiel eingetragen. Verwirf die Partie stattdessen."] : [];
+        }
+        if (typ === "sitzungWiederaufgenommen")
+            return p.vorzeitig ? [] : ["Nur eine vorzeitig beendete Partie lässt sich wieder aufnehmen."];
     }
     // Alles Weitere gehört zu einer Sitzung.
     const sitzung = k.sitzung;
@@ -83,6 +106,30 @@ export function pruefeBezug(typ, daten, k) {
         default:
             return [];
     }
+}
+function wizardBezug(typ, d, p) {
+    if (!p)
+        return ["Diese Partie gibt es auf diesem Gerät nicht."];
+    if (p.verworfen)
+        return ["Die Partie ist verworfen. Mach sie erst wieder gültig."];
+    const nr = d["nr"];
+    const da = p.runden.some((r) => r.nr === nr);
+    const fehler = [];
+    if (typ === "wizardRundeKorrigiert") {
+        if (!da)
+            fehler.push(`Spiel ${nr} gibt es noch nicht.`);
+    }
+    else if (p.beendet) {
+        fehler.push("Die Partie ist schon zu Ende.");
+    }
+    else if (nr !== p.naechsteNr) {
+        fehler.push(`Als Nächstes ist Spiel ${p.naechsteNr} dran, nicht ${nr}.`);
+    }
+    if (typ !== "wizardAngesagt" && d["geber"] !== wizardGeber(p.spieler, p.ersterGeber, nr))
+        fehler.push("Der Geber passt nicht zur Sitzreihenfolge.");
+    const stiche = typ === "wizardAngesagt" ? undefined : d["stiche"];
+    fehler.push(...pruefeWizardRunde(p.spieler, nr, d["ansagen"], stiche));
+    return fehler;
 }
 function menschenDa(plaetze, spielerDa) {
     return plaetze.every((p) => p.art === "ki" || spielerDa(p.spielerId)) ? [] : ["Am Tisch sitzt ein Spieler, den es in der Runde nicht gibt."];

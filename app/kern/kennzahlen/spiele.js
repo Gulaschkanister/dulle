@@ -1,4 +1,4 @@
-// Spiele einer Runde für die Statistik aufbereiten (Spec 004).
+import { istSoloSpiel } from "../wertung.js";
 /** Alle gültigen Spiele der Runde, chronologisch. Verworfene Abende und Spiele fehlen. Spiele mit KI nur, wenn `mitKi` (Spec 013). */
 export function statSpiele(runde, zeitraum = "alle", heute = new Date().toISOString().slice(0, 10), mitKi = true) {
     const ziel = (id) => runde.spieler[id]?.zusammengefuehrtIn ?? id;
@@ -48,7 +48,7 @@ export function partnerVon(s, spielerId) {
     return seite.find((x) => x !== spielerId) ?? null;
 }
 export function istSolo(s) {
-    return s.daten.spielart === "solo" || s.daten.spielart === "stillesSolo";
+    return istSoloSpiel(s.daten);
 }
 /** Prozent ohne Nachkommastellen, „61 %“. */
 export function prozent(teil, ganz) {

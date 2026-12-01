@@ -1,5 +1,5 @@
 // Ereignisspeicher auf IndexedDB (Spec 000). Es wird nur angehängt, nie geändert oder gelöscht.
-import { pruefeDatei, vereinige, zaehleKonflikte } from "../kern/austausch.js";
+import { ohneZweitesAnlegen, pruefeDatei, vereinige, zaehleKonflikte } from "../kern/austausch.js";
 import { pruefeForm } from "../kern/form.js";
 import { neueUlid } from "../kern/ulid.js";
 export const DB_NAME = "doppelkopf";
@@ -70,7 +70,8 @@ export class EreignisSpeicher {
         const lesen = store.getAll();
         lesen.onsuccess = () => {
             const vorher = lesen.result;
-            const v = vereinige(new Set(vorher.map((e) => e.id)), eingehend);
+            // Spec 026 (Nachtrag): kein zweites Anlegen einer Runde, die es hier schon gibt.
+            const v = vereinige(new Set(vorher.map((e) => e.id)), ohneZweitesAnlegen(vorher, eingehend).behalten);
             for (const e of v.neu)
                 store.add(e);
             ergebnis = { ...v, vorher };

@@ -1,10 +1,11 @@
 // Startpunkt der App: Speicher öffnen, Datenverlust vorbeugen, Service Worker anmelden, Oberfläche zeichnen.
 import { App } from "./oberflaeche/app.js";
 import { ladeKartensaetze } from "./oberflaeche/karten.js";
-import { ladeOffenenTisch } from "./oberflaeche/tisch.js";
+import { alteTokensAufraeumen, ladeOffenenTisch } from "./oberflaeche/tisch.js";
 import { routen } from "./oberflaeche/routen.js";
 import { bittePersistenz, brauchtHomeBildschirmHinweis } from "./speicher/persistenz.js";
 import { EreignisSpeicher } from "./speicher/speicher.js";
+import { GeraeteKennung } from "./speicher/geraeteKennung.js";
 async function los() {
     const wurzel = document.getElementById("app");
     if (!wurzel)
@@ -19,7 +20,10 @@ async function los() {
       Website-Daten blockiert sind. Öffne Dulle in einem normalen Fenster oder erlaube Website-Daten.</div></div>`;
         return;
     }
-    const app = new App(speicher, await speicher.geraetId(), wurzel, routen);
+    // Spec 028: Geräte-ID je Runde; die feste Kennung früherer Fassungen gilt für alte Ereignisse weiter.
+    const kennung = new GeraeteKennung(await speicher.geraetId(), speicher);
+    await kennung.lade();
+    const app = new App(speicher, kennung, wurzel, routen);
     app.alsApp = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
     app.hinweisHomeBildschirm = brauchtHomeBildschirmHinweis({
         userAgent: navigator.userAgent,
@@ -40,6 +44,7 @@ async function los() {
     await speicher.setzeEinstellung("persistenz", await bittePersistenz(navigator.storage));
     await ladeKartensaetze(speicher);
     await ladeOffenenTisch(app);
+    alteTokensAufraeumen();
     await app.start();
     meldeServiceWorkerAn(app);
 }

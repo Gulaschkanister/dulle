@@ -52,7 +52,7 @@ export function zaehleHoch(el, von, bis, format) {
 }
 /** Spec 017: Kurzanleitung „So geht ein Abend“ (Startseite und Einstellungen › Hilfe). */
 export function kurzanleitung(offen) {
-    return h("details", { class: "kurzanleitung", ...(offen ? { open: true } : {}) }, h("summary", { "data-fokus": "kurzanleitung" }, "So geht ein Abend"), h("ol", {}, h("li", {}, h("b", {}, "Runde anlegen"), " (einmal): Name und Spieler."), h("li", {}, h("b", {}, "Abend beginnen"), ", live spielen, Tisch eröffnen und den Link teilen."), h("li", {}, "Die anderen öffnen den Link und wählen sich aus. Gespielt wird reihum."), h("li", {}, h("b", {}, "Aufhören:"), " Menü › Abend beenden, dann in der Abrechnung „Abend abschließen“. Den Stand gibt es jederzeit unter „Stand“.")));
+    return h("details", { class: "kurzanleitung", ...(offen ? { open: true } : {}) }, h("summary", { "data-fokus": "kurzanleitung" }, "So geht ein Abend"), h("ol", {}, h("li", {}, h("b", {}, "Runde anlegen"), " (einmal): Name und Spieler."), h("li", {}, h("b", {}, "Abend beginnen"), ", live spielen, Tisch eröffnen und den Link teilen."), h("li", {}, "Die anderen öffnen den Link oder tippen auf „Einladung scannen“ und wählen sich aus. Gespielt wird reihum."), h("li", {}, h("b", {}, "Aufhören:"), " Menü › Abend beenden, dann in der Abrechnung „Abend abschließen“. Den Stand gibt es jederzeit unter „Stand“.")));
 }
 const INSTALL_WEG = "dulle.installHinweisWeg";
 /** Spec 017: Positiver Hinweis zum Installieren, wenn der Browser es anbietet, nach dem ersten Abend. */

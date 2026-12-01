@@ -6,14 +6,28 @@ import { alleKartensaetze, istEigener, karte, kartensatz, loescheKartensatz, spe
 import { pruefeKartensatz } from "../../kern/kartensatz.js";
 import { neueUlid } from "../../kern/ulid.js";
 import { leseLokal, schreibeLokal } from "../app.js";
-import { TURN, vermittlungNeu } from "../tisch.js";
+import { appVersion, raumNeuBetreten, tisch, TURN, verbindungTesten, vermittlungNeu } from "../tisch.js";
+import { netzText } from "../../netz/netztest.js";
+import { soFunktioniertEs } from "../verbindungsHilfe.js";
+import { TURN_MAX, turnAdresseGueltig } from "../../netz/turn.js";
+import { pruefeTurn } from "../../netz/turnPruefung.js";
 import { exportEinstellung, exportJetzt, exportLaeuft, exportStand, ladeExport, speichereExport, spielLaeuft, verbindungPruefen } from "../export.js";
 import { pruefeAdresse } from "../../netz/export.js";
 const VORSCHAU = ["herz-A-a", "herz-10-a", "herz-K-a", "herz-D-a", "herz-B-a", "herz-9-a"];
 const FARBEN = ["kreuz-D-a", "pik-D-a", "herz-D-a", "karo-D-a"];
-export function einstellungen(app) {
+export function einstellungen(app, teile = []) {
     const aktuell = kartensatz().id;
-    return h("div", { class: "seite" }, filzkopf("Einstellungen", "Gilt nur für dieses Gerät", { rechts: h("a", { class: "knopf", href: "#/" }, "Zurück") }), meldung(app), 
+    // Spec 019 B: „TURN eintragen“ führt hierher (#/einstellungen/verbindung) und öffnet den Abschnitt.
+    if (teile[1] === "verbindung" && !verbindungGezeigt) {
+        verbindungGezeigt = true;
+        turnOffen = true;
+        queueMicrotask(() => document.getElementById("verbindung")?.scrollIntoView({ block: "start" }));
+    }
+    if (teile[1] !== "verbindung")
+        verbindungGezeigt = false;
+    return h("div", { class: "seite" }, 
+    // Spec 019 I: Wer über „TURN eintragen“ vom Tisch kam, kommt mit „Zurück“ wieder dorthin.
+    filzkopf("Einstellungen", "Gilt nur für dieses Gerät", { rechts: h("a", { class: "knopf", href: zurueckZiel(teile), "data-fokus": "einstellungen-zurueck" }, "Zurück") }), meldung(app), 
     // Spec 017: Hilfe mit Kurzanleitung; Spec 018 (Gestaltung): „Als App installieren“ als eigener Abschnitt.
     h("section", { class: "gruppe", "aria-labelledby": "hilfe-titel" }, h("h2", { id: "hilfe-titel" }, "Hilfe"), kurzanleitung(true)), h("section", { class: "gruppe", "aria-labelledby": "app-titel" }, h("h2", { id: "app-titel" }, "Als App installieren"), app.alsApp ? h("p", { class: "leise", style: "margin: 0" }, "Dulle läuft schon als App.") : installAnleitung(app)), 
     // Spec 018: eine Runde aus einer Sicherungsdatei laden (früher auf der Startseite).
@@ -48,7 +62,7 @@ export function einstellungen(app) {
 }
 /** Getipptes, noch nicht gespeichert: übersteht ein Neuzeichnen (z. B. wenn ein Senden gerade fertig wird). */
 const exportEntwurf = {};
-/** Ergebnis von „Verbindung prüfen“ und „Jetzt senden“: unter den Knöpfen, wo man getippt hat (UI-Prüfung 005). */
+/** Ergebnis von „Empfang prüfen“ und „Jetzt senden“: unter den Knöpfen, wo man getippt hat (UI-Prüfung 005). */
 let exportMeldung = null;
 /** Spec 005: optionaler Export an eine eigene Seite (z. B. die Homepage). */
 function exportBereich(app) {
@@ -83,9 +97,9 @@ function exportBereich(app) {
             if (!(await speichern()))
                 return;
             const f = await verbindungPruefen();
-            exportMeldung = { text: f ?? "Verbindung steht.", fehler: !!f };
+            exportMeldung = { text: f ?? "Empfang klappt.", fehler: !!f };
             app.zeichne();
-        } }, "Verbindung prüfen"), h("button", { class: "knopf", "data-fokus": "export-senden", disabled: exportLaeuft() || spielLaeuft(), onclick: async () => {
+        } }, "Empfang prüfen"), h("button", { class: "knopf", "data-fokus": "export-senden", disabled: exportLaeuft() || spielLaeuft(), onclick: async () => {
             if (!(await speichern()))
                 return;
             const s = await exportJetzt(app);
@@ -95,35 +109,133 @@ function exportBereich(app) {
             }
         } }, exportLaeuft() ? "Sendet …" : "Jetzt senden")), spielLaeuft() ? h("p", { class: "leise" }, "Während ein Spiel läuft, wird nicht gesendet. Nach dem Spiel geht „Jetzt senden“ wieder.") : null, exportMeldung ? h("p", { class: exportMeldung.fehler ? "hinweis fehler" : "hinweis info", role: exportMeldung.fehler ? "alert" : "status" }, exportMeldung.text) : null, e && st && !exportMeldung?.fehler ? h("p", { class: `${st.fehler ? "hinweis fehler" : "leise"}`, "data-export-stand": "" }, st.fehler ? `Letzter Versuch: ${st.fehler}` : `Zuletzt gesendet: ${st.zuletzt ? zeit(st.zuletzt) : "noch nie"} · ${st.gesendet} Ereignisse${st.wartend ? ` · ${st.wartend} warten` : ""}`) : null);
 }
-/** Spec 030: optionaler TURN-Server für Verbindungen über das Internet. */
+/** Spec 019 I: „Zurück“ führt zur Einladeseite, wenn man von dort über „TURN eintragen“ kam. */
+function zurueckZiel(teile) {
+    const t = tisch();
+    return teile[1] === "verbindung" && t?.rolle === "gastgeber" && t.rundeId ? `#/runde/${t.rundeId}/am-handy` : "#/";
+}
+/** Spec 030/019: optionaler TURN-Server für Verbindungen über das Internet. */
 /** Getipptes für TURN, bis es gespeichert ist: übersteht jedes Neuzeichnen (UI-Prüfung 030). */
 const turnEntwurf = {};
 let turnMeldung = null;
+let turnPrueft = false;
+let turnOffen = false;
+let verbindungGezeigt = false;
+let passwortZeigen = false;
+// Spec 019 (Sicherheit): Wer die Einstellungen verlässt, findet das Passwort beim nächsten Mal wieder verdeckt.
+addEventListener("hashchange", () => { if (!location.hash.startsWith("#/einstellungen"))
+    passwortZeigen = false; });
+/** Spec 019 I: Was nach dem Speichern gilt – ehrlich, auch wenn Link-Gäste kurz neu verbunden werden. */
+function giltText(wirkung) {
+    return {
+        unveraendert: "",
+        keinTisch: "Gilt ab der nächsten Verbindung über das Internet.",
+        sofort: "Gilt sofort: Wer nicht durchkam, tippt „Noch einmal versuchen“.",
+        neuVerbunden: "Gilt sofort. Wer schon über den Link am Tisch sitzt, wird kurz neu verbunden und kommt von selbst zurück.",
+        nachSpiel: "Gilt nach diesem Spiel – sonst würden alle, die über den Link spielen, mitten im Spiel getrennt.",
+    }[wirkung];
+}
+/** Spec 019 H: Ergebnis von „Verbindung testen“. */
+let test = null;
+/** Spec 019 H: Ein Satz zum Ergebnis von „Verbindung testen“ (Erstnutzer, Runde 2). */
+function testRat(t) {
+    if (!t.vermittler || t.vermittler.verbunden === 0)
+        return "Kein Vermittler erreichbar: Prüfe das Internet.";
+    if (t.weiterleitung === false)
+        return "Dein TURN-Eintrag klappt nicht: Adresse, Benutzername oder Passwort prüfen.";
+    if (t.weiterleitung)
+        return "Mit dem TURN-Server sollte es auch zwischen verschiedenen Netzen klappen.";
+    if (t.netz === "gesperrt")
+        return "Dein Netz lässt keine direkte Verbindung nach außen zu: Zwischen verschiedenen Netzen klappt es nur, wenn der Gastgeber einen TURN-Server eingetragen hat.";
+    if (t.netz === "streng")
+        return "Dein Netz ist streng: Zwischen verschiedenen Netzen klappt es meist nur, wenn der Gastgeber einen TURN-Server eingetragen hat.";
+    return "Im selben WLAN klappt es. Zwischen verschiedenen Netzen hängt es auch vom Netz der anderen ab.";
+}
+/** Spec 019 C/E: Adressen aus dem Textfeld (eine pro Zeile); Fehlertext oder die Liste. */
+function turnAdressen(text) {
+    const urls = text.split(/\r?\n/).map((z) => z.trim()).filter(Boolean);
+    if (urls.length > TURN_MAX)
+        return { fehler: `Höchstens ${TURN_MAX} Adressen.` };
+    const falsch = urls.find((u) => !turnAdresseGueltig(u));
+    if (falsch !== undefined)
+        return { fehler: "Jede Adresse beginnt mit turn: oder turns: und hat keine Leerzeichen." };
+    return { urls };
+}
 function verbindung(app) {
     const turn = leseLokal(TURN);
-    const feld = (id, text, schluessel, wert, typ = "text") => [
-        h("label", { for: id }, text),
-        h("input", {
-            id, type: typ, value: turnEntwurf[schluessel] ?? wert, autocomplete: "off", spellcheck: false, ...(schluessel === "urls" ? { inputmode: "url" } : {}),
-            oninput: (ev) => { turnEntwurf[schluessel] = ev.target.value; },
-        }),
-    ];
+    const gespeichert = turn ? (Array.isArray(turn.urls) ? turn.urls : [turn.urls]).join("\n") : "";
+    const wert = (id) => document.getElementById(id)?.value.trim() ?? "";
+    const feld = (id, text, schluessel, start, typ = "text") => h("input", {
+        id, type: typ, value: turnEntwurf[schluessel] ?? start, autocomplete: "off", spellcheck: false, "aria-label": text,
+        oninput: (ev) => { turnEntwurf[schluessel] = ev.target.value; },
+    });
+    /**
+     * Speichert den Eintrag. Nur wenn er sich wirklich ändert, gilt er für einen offenen Tisch neu (Raum neu betreten;
+     * mitten im Spiel mit Link-Gästen erst nach dem Spiel, Spec 019 I).
+     */
+    const uebernehme = (eintrag) => {
+        const vorher = JSON.stringify(leseLokal(TURN));
+        schreibeLokal(TURN, eintrag);
+        for (const k of Object.keys(turnEntwurf))
+            delete turnEntwurf[k];
+        passwortZeigen = false;
+        if (JSON.stringify(leseLokal(TURN)) === vorher)
+            return "unveraendert";
+        vermittlungNeu();
+        return raumNeuBetreten(app);
+    };
     const speichern = () => {
-        const wert = (id) => document.getElementById(id)?.value.trim() ?? "";
-        const urls = wert("turn-adresse");
-        if (urls && !/^turns?:/.test(urls)) {
-            turnMeldung = { text: "Die Adresse beginnt mit turn: oder turns:", fehler: true };
+        const r = turnAdressen(wert("turn-adresse"));
+        if ("fehler" in r) {
+            turnMeldung = { text: r.fehler, fehler: true };
             app.zeichne();
             return;
         }
-        schreibeLokal(TURN, urls ? { urls, username: wert("turn-name"), credential: wert("turn-passwort") } : null);
-        vermittlungNeu();
-        for (const k of Object.keys(turnEntwurf))
-            delete turnEntwurf[k];
-        turnMeldung = { text: urls ? "TURN gespeichert. Gilt ab der nächsten Verbindung über das Internet." : "TURN entfernt.", fehler: false };
+        const wirkung = uebernehme(r.urls.length ? { urls: r.urls, username: wert("turn-name"), credential: wert("turn-passwort") } : null);
+        turnMeldung = { fehler: false, text: wirkung === "unveraendert" ? "Schon so gespeichert." : `${r.urls.length ? "TURN gespeichert." : "TURN entfernt."} ${giltText(wirkung)}` };
         app.zeichne();
     };
-    const offen = !!turn || Object.keys(turnEntwurf).length > 0 || turnMeldung !== null;
-    return h("details", { class: "gruppe", ...(offen ? { open: true } : {}) }, h("summary", {}, "Verbindung über das Internet"), h("p", { class: "leise" }, "Nur nötig, wenn Verbindungen über Mobilfunk scheitern. Ein TURN-Server leitet dann weiter; die Daten bleiben verschlüsselt."), feld("turn-adresse", "TURN-Adresse", "urls", turn?.urls ?? ""), feld("turn-name", "Name", "username", turn?.username ?? ""), feld("turn-passwort", "Passwort", "credential", turn?.credential ?? "", "password"), h("button", { class: "knopf", "data-fokus": "turn-speichern", onclick: speichern }, "Speichern"), turnMeldung ? h("p", { class: turnMeldung.fehler ? "hinweis fehler" : "leise", role: turnMeldung.fehler ? "alert" : "status" }, turnMeldung.text) : null);
+    const pruefen = async () => {
+        const r = turnAdressen(wert("turn-adresse"));
+        if ("fehler" in r) {
+            turnMeldung = { text: r.fehler, fehler: true };
+            app.zeichne();
+            return;
+        }
+        if (r.urls.length === 0) {
+            turnMeldung = { text: "Erst eine TURN-Adresse eintragen.", fehler: true };
+            app.zeichne();
+            return;
+        }
+        const name = wert("turn-name"), passwort = wert("turn-passwort");
+        turnPrueft = true;
+        turnMeldung = null;
+        app.zeichne();
+        const ok = await pruefeTurn({ urls: r.urls, username: name, credential: passwort });
+        turnPrueft = false;
+        // Spec 019 I: Klappt die Weiterleitung, gleich speichern (sonst glaubt man, es sei eingerichtet).
+        turnMeldung = ok
+            ? (() => { const w = uebernehme({ urls: r.urls, username: name, credential: passwort }); return { text: w === "unveraendert" ? "Weiterleitung klappt. Der Eintrag war schon so gespeichert." : `Weiterleitung klappt, gespeichert. ${giltText(w)}`, fehler: false }; })()
+            : { text: "Keine Weiterleitung: Adresse, Benutzername oder Passwort prüfen.", fehler: true };
+        app.zeichne();
+    };
+    const testen = async () => {
+        test = "laeuft";
+        app.zeichne();
+        test = await verbindungTesten();
+        app.zeichne();
+    };
+    const offen = turnOffen || !!turn || Object.keys(turnEntwurf).length > 0 || turnMeldung !== null || turnPrueft || test !== null;
+    return h("details", { class: "gruppe", id: "verbindung", "data-verbindung": "", ...(offen ? { open: true } : {}), ontoggle: (ev) => { turnOffen = ev.target.open; } }, h("summary", {}, "Verbindung über das Internet"), h("p", { class: "leise" }, "Ein TURN-Server leitet weiter, wenn eure Netze keine direkte Verbindung zulassen (oft im Mobilfunk). Es genügt, wenn ihn der Gastgeber einträgt."), h("p", { class: "leise" }, "So geht’s: im Internet nach „TURN-Server kostenlos“ suchen, dort ein Konto anlegen und die Zugangsdaten (Adressen, Benutzername, Passwort) hier eintragen – am besten vor dem Abend. Sofort hilft: alle ins selbe WLAN oder über einen Handy-Hotspot."), h("p", { class: "leise" }, "Die Spieldaten bleiben verschlüsselt. Der Anbieter sieht die IP-Adressen, wann ihr verbunden seid und wie viel übertragen wird – nicht, was ihr spielt."), h("label", { for: "turn-adresse" }, "TURN-Adressen (eine pro Zeile)"), h("textarea", {
+        id: "turn-adresse", rows: 3, autocomplete: "off", spellcheck: false, inputmode: "url", placeholder: "turns:beispiel.de:443?transport=tcp",
+        oninput: (ev) => { turnEntwurf.urls = ev.target.value; },
+    }, turnEntwurf.urls ?? gespeichert), h("p", { class: "leise", style: "margin: 0" }, "Tipp: Eine Adresse mit turns: und Port 443 klappt auch dort, wo viel gesperrt ist (Firma, Hotel)."), h("label", { for: "turn-name" }, "Benutzername (vom Anbieter)"), feld("turn-name", "Benutzername (vom Anbieter)", "username", turn?.username ?? ""), h("label", { for: "turn-passwort" }, "Passwort (vom Anbieter)"), h("div", { class: "passwort-zeile" }, feld("turn-passwort", "Passwort (vom Anbieter)", "credential", turn?.credential ?? "", passwortZeigen ? "text" : "password"), h("button", { class: "knopf", type: "button", "data-fokus": "passwort-zeigen", "aria-pressed": String(passwortZeigen), onclick: () => { passwortZeigen = !passwortZeigen; app.zeichne(); } }, passwortZeigen ? "Verbergen" : "Zeigen")), h("div", { class: "zeile" }, h("button", { class: "knopf", "data-fokus": "turn-speichern", onclick: speichern }, "Speichern"), h("button", { class: "knopf", "data-fokus": "turn-pruefen", disabled: turnPrueft, onclick: () => void pruefen() }, turnPrueft ? "Prüft …" : "Weiterleitung prüfen")), turnMeldung ? h("p", { class: turnMeldung.fehler ? "hinweis fehler" : "hinweis info", role: turnMeldung.fehler ? "alert" : "status", "data-turn-meldung": "" }, turnMeldung.text) : null, 
+    // Spec 019 H: Vorab prüfen, ob ein Abend über das Internet klappen kann.
+    h("button", { class: "knopf", "data-fokus": "verbindung-testen", disabled: test === "laeuft", onclick: () => void testen() }, test === "laeuft" ? "Testet …" : "Verbindung testen"), test && test !== "laeuft" ? h("dl", { class: "diagnose", "data-verbindung-test": "" }, [
+        ["Vermittler verbunden", test.vermittler ? `${test.vermittler.verbunden} von ${test.vermittler.gesamt}` : "keiner erreichbar"],
+        ["Dein Netz", netzText(test.netz)],
+        ["Weiterleitung (TURN-Server)", test.weiterleitung === null ? "nicht eingetragen" : test.weiterleitung ? "klappt" : "klappt nicht"],
+        ["App-Version", appVersion() ?? "unbekannt"],
+    ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])) : null, test && test !== "laeuft" ? h("p", { class: "leise", role: "status", "data-verbindung-rat": "" }, testRat(test)) : null, soFunktioniertEs());
 }
 //# sourceMappingURL=einstellungen.js.map

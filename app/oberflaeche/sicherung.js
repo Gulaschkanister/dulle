@@ -7,7 +7,7 @@ const GESICHERT = (rundeId) => `dulle.gesichert.${rundeId}`;
 /** Spiele, die seit der letzten Sicherung eingetragen wurden. */
 export function ungesichert(app, rundeId) {
     const stand = leseLokal(GESICHERT(rundeId));
-    const spiele = app.ereignisse.filter((e) => e.runde === rundeId && e.typ === "spielEingetragen" && (!stand || e.id > stand.bisId)).length;
+    const spiele = app.ereignisse.filter((e) => e.runde === rundeId && (e.typ === "spielEingetragen" || e.typ === "wizardRunde") && (!stand || e.id > stand.bisId)).length;
     return { spiele, zuletzt: stand?.datum ?? null };
 }
 /** Exportiert die Runde: Teilen-Menü mit Datei, wo möglich, sonst Download. */

@@ -2,6 +2,7 @@
 // Fehlende Bezüge (z. B. ein Spieler aus einem noch nicht abgeglichenen Ereignis) brechen nichts ab.
 import { wirdAusgewertet } from "./form.js";
 import { SITZUNGS_TYPEN, platzSchluessel } from "./typen.js";
+import { projiziereWizardPartie } from "./wizard.js";
 const UNBEKANNTER_NAME = "Unbekannt";
 export function projiziere(ereignisse) {
     const projektion = {};
@@ -12,10 +13,11 @@ export function projiziere(ereignisse) {
     return projektion;
 }
 function projiziereRunde(rundeId, ereignisse) {
-    const runde = { id: rundeId, name: UNBEKANNTER_NAME, spieler: {}, sitzungen: {}, profile: {}, unbekannt: 0 };
+    const runde = { id: rundeId, name: UNBEKANNTER_NAME, spiel: "doppelkopf", spieler: {}, sitzungen: {}, wizard: {}, profile: {}, unbekannt: 0 };
     const zusammenfuehrungen = new Map();
     const aufgehoben = new Set();
     const rundenEreignisse = ereignisse.filter((e) => !SITZUNGS_TYPEN.has(e.typ)).sort(nachZeit);
+    let spielFest = false;
     for (const e of rundenEreignisse) {
         if (!wirdAusgewertet(e)) {
             runde.unbekannt++;
@@ -24,6 +26,12 @@ function projiziereRunde(rundeId, ereignisse) {
         const b = e;
         switch (b.typ) {
             case "rundeAngelegt":
+                // Spec 026: Das Spiel legt das erste Anlegen fest; ein späteres (z. B. aus einer fremden Datei) ändert es nicht.
+                if (!spielFest)
+                    runde.spiel = b.daten.spiel ?? "doppelkopf";
+                spielFest = true;
+                runde.name = b.daten.name;
+                break;
             case "rundeUmbenannt":
                 runde.name = b.daten.name;
                 break;
@@ -80,6 +88,18 @@ function projiziereRunde(rundeId, ereignisse) {
     }
     const nachSitzung = gruppiere(ereignisse.filter((e) => SITZUNGS_TYPEN.has(e.typ) && e.sitzung !== undefined), (e) => e.sitzung);
     for (const [sitzungId, liste] of nachSitzung) {
+        // Spec 026: Wizard-Partien nur in Wizard-Runden, Doppelkopf-Abende nur in Doppelkopf-Runden (Schutz gegen fremde Einträge).
+        if (runde.spiel === "wizard") {
+            const sortiert = [...liste].sort(nachSeq);
+            runde.unbekannt += sortiert.filter((e) => !wirdAusgewertet(e)).length;
+            const partie = projiziereWizardPartie(sitzungId, sortiert.filter(wirdAusgewertet), aufloesen);
+            if (partie) {
+                runde.wizard[sitzungId] = partie;
+                for (const id of partie.spieler)
+                    holeSpieler(runde, id);
+            }
+            continue;
+        }
         const sitzung = projiziereSitzung(sitzungId, liste, aufloesen, runde);
         if (sitzung)
             runde.sitzungen[sitzungId] = sitzung;

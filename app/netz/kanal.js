@@ -1,9 +1,19 @@
 // Kanal zwischen zwei Geräten (Spec 010). WebRTC im echten Spiel, Speicher-Kanal in Tests und für das eigene
 // Gerät des Gastgebers: Auch er spielt über dieselbe Schnittstelle wie alle anderen (netz-sicherheit, Regel 3).
+/**
+ * Spec 021 G: DTLS-Fingerabdruck aus einer Verbindungsbeschreibung (`a=fingerprint:sha-256 AB:CD…`). DTLS prüft das
+ * Zertifikat dagegen; deshalb taugt er als Kennung genau dieser Verbindung (anders als eine selbst gemeldete Peer-ID).
+ */
+export function dtlsFingerabdruck(d) {
+    const z = d?.sdp.split(/\r?\n/).find((x) => x.startsWith("a=fingerprint:"));
+    return z ? z.slice("a=fingerprint:".length).trim() : undefined;
+}
 /** Ein Ende eines Speicher-Kanals. Nachrichten laufen als JSON, wie über das Netz, und asynchron. */
 class SpeicherEnde {
     gegenueber = null;
     offen = true;
+    gegenueberId;
+    eigeneId;
     empfaenger = [];
     statusHoerer = [];
     /** Für Tests: alle gesendeten Nachrichten mitschreiben. */

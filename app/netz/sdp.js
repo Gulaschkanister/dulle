@@ -29,13 +29,27 @@ export function komprimiere(sdp, art, mitStun) {
         .map((k) => `${k.typ[0]},${k.adresse},${k.port},${k.prio}`);
     return ["D1", art === "offer" ? "o" : "a", mitStun ? "s" : "-", ufrag, pwd, alg, hexZuB64(fp), setup, kandidaten.join("~")].join("!");
 }
+/** Spec 021 B: feste Zeichenklassen und Längen je Feld des Codes. */
+const FELD = {
+    ufrag: /^[A-Za-z0-9+/]{4,32}$/,
+    pwd: /^[A-Za-z0-9+/]{22,64}$/,
+    alg: /^sha-(1|224|256|384|512)$/,
+    fp: /^[A-Za-z0-9_-]{20,90}$/,
+    kandidat: /^[hsrp],[0-9A-Za-z.:%-]{1,64}\.?[0-9A-Za-z]*,[0-9]{1,5},[0-9]{1,10}$/,
+};
 export function entpacke(code) {
     const teile = code.trim().split("!");
     const [kennung, art, stun, ufrag, pwd, alg, fp, setup, kand] = teile;
     if (kennung !== "D1" || teile.length !== 9 || !ufrag || !pwd || !alg || !fp)
         throw new Error("Das ist kein Code von Dulle.");
+    const kandListe = kand ? kand.split("~") : [];
+    if ((art !== "o" && art !== "a") || (stun !== "s" && stun !== "-") || !FELD.ufrag.test(ufrag) || !FELD.pwd.test(pwd)
+        || !FELD.alg.test(alg) || !FELD.fp.test(fp) || !["x", "a", "p"].includes(setup ?? "") || kandListe.length > 8
+        || !kandListe.every((k) => FELD.kandidat.test(k))) {
+        throw new Error("Dieser Code ist unvollständig. Bitte noch einmal scannen.");
+    }
     const typ = { h: "host", s: "srflx", r: "relay", p: "prflx" };
-    const kandidaten = (kand ? kand.split("~") : []).map((k, i) => {
+    const kandidaten = kandListe.map((k, i) => {
         const [t, adresse, port, prio] = k.split(",");
         const rel = t === "h" ? "" : " raddr 0.0.0.0 rport 0";
         return `a=candidate:${i + 1} 1 udp ${prio} ${adresse} ${port} typ ${typ[t ?? ""] ?? "host"}${rel}`;
@@ -50,11 +64,32 @@ export function entpacke(code) {
     ].join("\r\n");
     return { art: art === "o" ? "offer" : "answer", stun: stun === "s", sdp };
 }
-/** Code aus einem gescannten Text holen: reiner Code oder Einladungs-Link (…#/beitreten/<code>). */
+/**
+ * Code aus einem gescannten Text holen: reiner Code oder Einladungs-Link (…#/beitreten/<code>/<fingerabdruck>). Der Code
+ * ist im Link kodiert und enthält dort keinen Schrägstrich; dahinter steht der Fingerabdruck des Gastgebers (Spec 021).
+ */
 export function codeAusText(text) {
     const t = text.trim();
     const marke = "#/beitreten/";
     const i = t.indexOf(marke);
-    return i >= 0 ? decodeURIComponent(t.slice(i + marke.length)) : t;
+    if (i < 0)
+        return t;
+    const roh = t.slice(i + marke.length).split("/")[0] ?? "";
+    try {
+        return decodeURIComponent(roh);
+    }
+    catch {
+        return roh;
+    }
+}
+/** Fingerabdruck aus einem Einladungs-Link (Spec 021 G), sonst null. */
+export function fingerabdruckAusText(text) {
+    const t = text.trim();
+    const marke = "#/beitreten/";
+    const i = t.indexOf(marke);
+    if (i < 0)
+        return null;
+    const fp = t.slice(i + marke.length).split("/")[1] ?? "";
+    return /^[A-Za-z0-9_-]{43}$/.test(fp) ? fp : null;
 }
 //# sourceMappingURL=sdp.js.map
