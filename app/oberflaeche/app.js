@@ -17,6 +17,8 @@ export class App {
     ausstehend = null;
     updateBereit = null;
     hinweisHomeBildschirm = false;
+    /** Spec 022 B: Behält der Browser die Daten dauerhaft? (`navigator.storage.persist()`, bei jedem Start neu gefragt) */
+    persistenz = "dauerhaft";
     /** Spec 017: Android/Chrome bietet das Installieren an (`beforeinstallprompt`); null, wenn nicht oder schon installiert. */
     installAngebot = null;
     /** Spec 017: Läuft Dulle schon als installierte App (vom Startbildschirm)? */
@@ -93,7 +95,8 @@ export class App {
     /** Offener Abend; mit nurHier nur einer, den dieses Gerät schreibt (Spec 016: genau ein Gerät schreibt). */
     offeneSitzung(rundeId, nurHier = false, ausserRunde) {
         const kandidaten = Object.values(this.sicht)
-            .filter((r) => (rundeId === undefined || r.id === rundeId) && r.id !== ausserRunde)
+            // Ohne bestimmte Runde zählt ein Übungsabend nie als „offener Abend“ (Spec 039: auch nach dem Einspielen einer Sicherung).
+            .filter((r) => (rundeId === undefined ? !r.uebung : r.id === rundeId) && r.id !== ausserRunde)
             .flatMap((runde) => Object.values(runde.sitzungen).filter((s) => !s.abgeschlossen && !s.verworfen && (!nurHier || this.istHier(s.schreibendesGeraet, runde.id))).map((sitzung) => ({ runde, sitzung })));
         return kandidaten.sort((a, b) => (a.sitzung.id < b.sitzung.id ? 1 : -1))[0];
     }

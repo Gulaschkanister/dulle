@@ -4,7 +4,7 @@ let worker = null;
 let naechste = 1;
 const offen = new Map();
 /** Antwortet der Worker so lange nicht, hängt er: beenden, beim nächsten Auftrag neu starten. */
-const HAENGT_MS = 2500;
+const HAENGT_MS = 3000;
 function wegwerfen(grund) {
     worker?.terminate();
     worker = null;
@@ -31,14 +31,15 @@ function holeWorker() {
     worker = w;
     return w;
 }
-export const guteKi = (sicht, profil) => new Promise((ok, fehler) => {
+export const guteKi = (sicht, profil, auftrag) => new Promise((ok, fehler) => {
     try {
         const id = naechste++;
         const uhr = setTimeout(() => { if (offen.has(id))
             wegwerfen("KI-Worker hängt"); }, HAENGT_MS);
         offen.set(id, { ok: (z) => { clearTimeout(uhr); ok(z); }, fehler: (f) => { clearTimeout(uhr); fehler(f); } });
         try {
-            holeWorker().postMessage({ id, sicht, profil });
+            // Spec 039: Hände nur beim Seher (der Gastgeber gibt sie nur am Übungstisch ohne andere Menschen).
+            holeWorker().postMessage({ id, sicht, profil, staerke: auftrag?.staerke ?? "normal", haende: auftrag?.staerke === "seher" ? auftrag.haende : null });
         }
         catch (f) {
             offen.get(id)?.fehler(f);

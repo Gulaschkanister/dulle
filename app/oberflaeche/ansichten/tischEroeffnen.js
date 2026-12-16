@@ -1,15 +1,16 @@
 // Tisch eröffnen (Spec 010, 030; Mockup „Tisch eröffnen“): eigener Spieler, Regeln, je Platz eine Einladung per QR
 // oder ein Link für alle.
+import { kiPlatzBlatt, kiText } from "../staerke.js";
 import { PLAETZE } from "../../netz/gastgeber.js";
 import { leseLokal, schreibeLokal } from "../app.js";
 import { filzkopf, kopf, meldung, spielerName } from "../bausteine.js";
 import { h } from "../dom.js";
 import { qrCode, scanne } from "../qr.js";
-import { abweichungenText, merkeProfil, regelnWahlBlatt, zuletztGenutzt } from "../regeln.js";
-import { kommtSelbst } from "./spieltisch.js";
+import { abweichungenText, merkeProfil, regelnFuerHeuteKarte, regelnWahlBlatt, zuletztGenutzt } from "../regeln.js";
+import { beendenBlatt, kommtSelbst } from "./spieltisch.js";
 import { appVersion, gastgeberVerbindung } from "../tisch.js";
 import { detailsBlock, jaNein } from "../verbindungsHilfe.js";
-import { antwortUebernehmen, direktFehlerBeimGastgeber, einladen, eroeffne, eroeffneFuerAbend, mitEchtenKartenWeiter, ohneTurnNachUebernahme, raumOffen, schliesseTisch, tisch, tischLink, turnEingetragen } from "../tisch.js";
+import { abendBeenden, antwortUebernehmen, direktFehlerBeimGastgeber, einladen, eroeffne, eroeffneFuerAbend, mitEchtenKartenWeiter, ohneTurnNachUebernahme, raumOffen, tisch, tischLink, turnEingetragen } from "../tisch.js";
 import { vollbildAn, vollbildSinnvoll } from "../vollbild.js";
 const ICH = (rundeId) => `dulle.ich.${rundeId}`;
 /** Spec 030: zuletzt gewählter Weg zum Einladen. */
@@ -85,6 +86,11 @@ function startText(frei, waehlen = 0, perLink = false) {
     const wie = perLink ? "Link teilen oder mit KI besetzen" : "einladen oder mit KI besetzen";
     return frei === 1 ? `Noch 1 Platz frei: ${wie}` : `Noch ${frei} Plätze frei: ${wie}`;
 }
+/** Spec 038: „Startet, sobald Mara ‚Passt‘ getippt hat“ (mehrere: „Mara und Ben … haben“), Reihenfolge wie die Plätze. */
+export function wartetAufZustimmung(namen) {
+    const wer = namen.length <= 1 ? namen[0] ?? "" : `${namen.slice(0, -1).join(", ")} und ${namen[namen.length - 1]}`;
+    return `Startet, sobald ${wer} „Passt“ getippt ${namen.length > 1 ? "haben" : "hat"}`;
+}
 export function tischEroeffnen(app, teile) {
     const r = app.runde(teile[1] ?? "");
     if (!r)
@@ -141,7 +147,10 @@ export function tischEroeffnen(app, teile) {
     const weg = gemerkterWeg === "link" || gemerkterWeg === "qr" ? gemerkterWeg : navigator.onLine ? "link" : "qr";
     const name = (id) => (id ? spielerName(r, id) : null);
     const laeuft = g.sitzungId !== null;
-    const bereit = g.alleSitzen() && PLAETZE.every((p) => p === z.eigenerPlatz || g.verbunden(p));
+    const alleDa = g.alleSitzen() && PLAETZE.every((p) => p === z.eigenerPlatz || g.verbunden(p));
+    // Spec 038: Vor dem ersten Spiel wartet der Start, bis alle „Passt“ getippt haben.
+    const fehlt = g.fehlendeZustimmung();
+    const bereit = alleDa && fehlt.length === 0;
     const info = g.tischInfo(null);
     // Spec 016: Ein Abend, der mit echten Karten begann, hat noch kein Live-Spiel: Wer fehlt, ist noch nicht da, nicht „weg“.
     const schonLive = g.schonLive();
@@ -159,18 +168,19 @@ export function tischEroeffnen(app, teile) {
         const ersatz = info.ersatzFuer === p;
         const ki = info.plaetze[p - 1].ki;
         const kommt = !ich && !verbunden && kommtSelbst(info, info.plaetze[p - 1]);
-        const status = ich ? "du" : ki === "platz" ? "KI" : ki === "fuer" ? "KI spielt" : verbunden && sitz.spielerId && !info.plaetze[p - 1].zurueckgeholt ? "verbunden" : verbunden ? "wählt sich aus" : e?.annehmen ? "wartet auf Antwort"
+        // Spec 038: Vor dem ersten Spiel zeigt der Platz eines Gasts, ob er den Regeln zugestimmt hat.
+        const regeln = !laeuft && !ich && !ki && verbunden && !!sitz.spielerId && !info.plaetze[p - 1].zurueckgeholt ? (g.regelnOk(p) ? "ok" : "offen") : null;
+        const status = ich ? "du" : ki === "platz" ? kiText(info.plaetze[p - 1].staerke) : ki === "fuer" ? "KI spielt" : verbunden && sitz.spielerId && !info.plaetze[p - 1].zurueckgeholt ? "verbunden" : verbunden ? "wählt sich aus" : e?.annehmen ? "wartet auf Antwort"
             : ersatz ? "Ersatz gesucht" : kommt ? "kommt über das Internet zurück …" : sitz.spielerId && !schonLive ? "noch nicht da" : sitz.spielerId ? `weg · ${seit(info.plaetze[p - 1].wegSeit)}` : "frei";
         const knopf = ersatz ? "Ersatz einladen" : sitz.spielerId && laeuft && schonLive ? `${name(sitz.spielerId)} zurückholen` : sitz.spielerId && laeuft ? `${name(sitz.spielerId)} einladen` : sitz.spielerId ? "Neu einladen" : "Einladen";
-        return h("div", { class: "platz-zeile", "data-platz": p, "data-status": status.startsWith("weg") || kommt || status === "noch nicht da" ? "weg" : status }, h("span", { class: "platz-nr" }, String(p)), h("span", { class: "platz-name" }, name(sitz.spielerId) ?? "Platz frei"), 
+        return h("div", { class: "platz-zeile", "data-platz": p, "data-status": ki === "platz" ? "KI" : status.startsWith("weg") || kommt || status === "noch nicht da" ? "weg" : status, ...(regeln ? { "data-regeln": regeln } : {}) }, h("span", { class: "platz-nr" }, String(p)), h("span", { class: "platz-name" }, name(sitz.spielerId) ?? "Platz frei"), 
         // Spec 018: Am Platz steht „da“ wie in der Ansicht der Mitspieler (data-status bleibt „verbunden“).
-        h("span", { class: `platz-status ${verbunden ? "ok" : ""}` }, status === "verbunden" ? "da" : status), 
+        h("span", { class: `platz-status ${verbunden && regeln !== "offen" ? "ok" : ""}` }, regeln === "ok" ? "Regeln ok" : regeln === "offen" ? "liest die Regeln …" : status === "verbunden" ? "da" : status), 
         // Spec 017: Knöpfe gemeinsam; wird es eng, brechen sie unter den Namen um (statt „Platz frei“ zu zerquetschen).
         h("span", { class: "platz-aktionen" }, weg === "qr" && !ich && !kommt && (!verbunden || ki === "fuer") ? h("button", { class: "knopf", "data-fokus": `einladen-${p}`, onclick: () => void einladen(app, p) }, knopf) : null, 
         // Spec 013/016: freier Platz vor dem Start mit KI besetzen (bis zu drei), und wieder freigeben.
         !laeuft && !sitz.spielerId
-            ? h("button", { class: "knopf", "data-fokus": `ki-${p}`, onclick: () => { const f = g.setzeKi(p); if (f)
-                    app.melde(f); app.zeichne(); } }, "Mit KI besetzen") : null, !laeuft && ki === "platz" ? h("button", { class: "knopf text", "data-fokus": `ki-weg-${p}`, onclick: () => { g.entferneKi(p); app.zeichne(); } }, "KI entfernen") : null));
+            ? h("button", { class: "knopf", "data-fokus": `ki-${p}`, "aria-haspopup": "dialog", onclick: () => app.zeigeBlatt(kiPlatzBlatt(app, g, p)) }, "Mit KI besetzen") : null, !laeuft && ki === "platz" ? h("button", { class: "knopf text", "data-fokus": `ki-weg-${p}`, onclick: () => { g.entferneKi(p); app.zeichne(); } }, "KI entfernen") : null));
     };
     const einladungKarte = (p) => {
         const e = t.einladungen.get(p);
@@ -197,7 +207,24 @@ export function tischEroeffnen(app, teile) {
     };
     return h("div", { class: "seite" }, filzkopf(`${name(z.plaetze[z.eigenerPlatz - 1]?.spielerId ?? null) ?? "Dein"}s Tisch`, `${r.name} · Mitspieler einladen`, {
         rechts: h("a", { class: "knopf", href: `#/runde/${r.id}` }, "Zur Runde"),
-    }), meldung(app), verbindungsHinweise(app), h("div", { class: "segment", role: "group", "aria-label": "Einladen" }, [["link", "Per Link (Internet)"], ["qr", "Ohne Internet (QR)"]].map(([id, text]) => h("button", {
+    }), meldung(app), verbindungsHinweise(app), 
+    // Spec 038: Vor dem ersten Spiel stehen die Regeln oben; ändern setzt alle Zustimmungen zurück.
+    // Beim Gastgeber kurz (3 Zeilen): Einladen und Platzliste brauchen den Platz, der Rest steht unter „Alle Regeln ansehen“.
+    laeuft ? null : regelnFuerHeuteKarte(app, g.profil, {
+        max: 3,
+        rechts: h("button", {
+            class: "knopf", "data-fokus": "regeln-aendern", "aria-label": "Regeln ändern",
+            onclick: () => app.zeigeBlatt(regelnWahlBlatt(app, r, g.profil, "Regeln für heute", (p) => {
+                const f = g.aendereProfil(p);
+                if (f)
+                    app.melde(f);
+                else
+                    merkeProfil(r.id, p);
+                app.zeigeBlatt(null);
+                app.zeichne();
+            })),
+        }, "Ändern"),
+    }), h("div", { class: "segment", role: "group", "aria-label": "Einladen" }, [["link", "Per Link (Internet)"], ["qr", "Ohne Internet (QR)"]].map(([id, text]) => h("button", {
         "aria-pressed": String(weg === id), "data-fokus": `weg-${id}`, onclick: () => { schreibeLokal(WEG, id); app.zeichne(); },
     }, text))), weg === "link" ? linkKarte(app, !bereit && !laeuft) : null, h("section", { class: "plaetze", "aria-label": "Plätze am Tisch" }, PLAETZE.map(platzZeile)), 
     // Spec 021 G4: Hinweise an den Gastgeber (z. B. „12 Einträge von Ben übernommen“) stehen hier, bis gespielt wird.
@@ -208,37 +235,35 @@ export function tischEroeffnen(app, teile) {
                 void einladen(app, p); } }, schonLive ? "Alle zurückholen" : "Alle einladen") : null, weg === "qr" ? PLAETZE.map(einladungKarte) : null, h("p", { class: "leise", style: "margin: 0" }, weg === "qr"
         ? "Gespielt wird im Uhrzeigersinn nach Platznummer. Keine Verbindung? Gäste-WLANs blockieren das oft, ein Handy-Hotspot hilft."
         : "Gespielt wird im Uhrzeigersinn nach Platznummer. Wer zuerst kommt, sitzt auf dem ersten freien Platz."), h("div", { class: "dehnen" }), 
-    // Spec 016: Kommt einer nicht, geht der Abend mit echten Karten weiter (ohne KI) oder der Tisch schließt.
-    laeuft && !g.spiel ? h("button", {
-        class: "knopf", "data-fokus": "doch-echte-karten",
-        onclick: async () => {
-            const sid = g.sitzungId;
-            if (info.eintragenMoeglich) {
-                const f2 = await mitEchtenKartenWeiter(app);
-                if (f2)
-                    app.melde(f2);
-                return;
-            }
-            await schliesseTisch(app);
-            app.geheZu(`/abend/${sid}`);
-        },
-    }, info.eintragenMoeglich ? "Doch mit echten Karten" : "Tisch schließen") : null, laeuft && !g.spiel
-        // Nach einer Übernahme liegt kein Spiel auf dem Tisch: neu geben, sobald alle wieder da sind.
-        ? h("button", {
-            class: "knopf haupt", disabled: !bereit || info.beendet, "data-fokus": "weiter-spielen",
-            onclick: async () => { if (vollbildSinnvoll(app.alsApp))
-                vollbildAn(); await g.naechstesSpiel(); app.geheZu("/tisch"); },
-        }, bereit ? "Weiter spielen" : schonLive ? "Weiter, sobald alle wieder da sind" : `Spiel ${r.sitzungen[g.sitzungId]?.naechsteNr ?? ""} austeilen, sobald alle da sind`)
-        : laeuft
-            ? h("a", { class: "knopf haupt", href: "#/tisch", "data-fokus": "zum-tisch" }, "Zurück an den Tisch")
-            : h("button", {
-                class: "knopf haupt", disabled: !bereit, "data-fokus": "starten",
+    // Spec 016: Kommt einer nicht, geht der Abend mit echten Karten weiter (ohne KI).
+    // Spec 035: Sonst beendet der Gastgeber den Abend für alle wie im Menü (die Gäste sehen „Abend beendet“); ist er schon
+    // beendet, geht es ohne Rückfrage zur Abrechnung.
+    laeuft && !g.spiel && info.beendet
+        ? h("button", { class: "knopf haupt", "data-fokus": "zur-abrechnung", onclick: () => abendBeenden(app) }, "Zur Abrechnung")
+        : laeuft && !g.spiel && info.eintragenMoeglich
+            ? h("button", { class: "knopf", "data-fokus": "doch-echte-karten", onclick: async () => { const f2 = await mitEchtenKartenWeiter(app); if (f2)
+                    app.melde(f2); } }, "Doch mit echten Karten")
+            : laeuft && !g.spiel
+                ? h("button", { class: "knopf", "data-fokus": "abend-beenden", onclick: () => app.zeigeBlatt(beendenBlatt(app, false)) }, "Abend beenden …")
+                : null, laeuft && !g.spiel && info.beendet ? null
+        : laeuft && !g.spiel
+            // Nach einer Übernahme liegt kein Spiel auf dem Tisch: neu geben, sobald alle wieder da sind.
+            ? h("button", {
+                class: "knopf haupt", disabled: !bereit, "data-fokus": "weiter-spielen",
                 onclick: async () => { if (vollbildSinnvoll(app.alsApp))
-                    vollbildAn(); const f = await g.starte(); if (f)
-                    app.melde(f);
-                else
-                    app.geheZu("/tisch"); },
-            }, bereit ? "Spiel starten" : startText(PLAETZE.filter((p) => p !== z.eigenerPlatz && !g.verbunden(p)).length, PLAETZE.filter((p) => g.verbunden(p) && !z.plaetze[p - 1].spielerId).length, weg === "link")));
+                    vollbildAn(); await g.naechstesSpiel(); app.geheZu("/tisch"); },
+            }, bereit ? "Weiter spielen" : schonLive ? "Weiter, sobald alle wieder da sind" : `Spiel ${r.sitzungen[g.sitzungId]?.naechsteNr ?? ""} austeilen, sobald alle da sind`)
+            : laeuft
+                ? h("a", { class: "knopf haupt", href: "#/tisch", "data-fokus": "zum-tisch" }, "Zurück an den Tisch")
+                : h("button", {
+                    // Spec 038 (UI): Der Startknopf bleibt hochkant unten im Bild – er sagt, auf wen gewartet wird.
+                    class: "knopf haupt start-fest", disabled: !bereit, "data-fokus": "starten",
+                    onclick: async () => { if (vollbildSinnvoll(app.alsApp))
+                        vollbildAn(); const f = await g.starte(); if (f)
+                        app.melde(f);
+                    else
+                        app.geheZu("/tisch"); },
+                }, bereit ? "Spiel starten" : alleDa ? wartetAufZustimmung(fehlt.map((p) => name(z.plaetze[p - 1].spielerId) ?? `Platz ${p}`)) : startText(PLAETZE.filter((p) => p !== z.eigenerPlatz && !g.verbunden(p)).length, PLAETZE.filter((p) => g.verbunden(p) && !z.plaetze[p - 1].spielerId).length, weg === "link")));
 }
 /** Spec 019 B und F: Gast kam nicht durch (direkte Verbindung gescheitert); neues Gastgeber-Gerät ohne TURN. */
 function verbindungsHinweise(app) {

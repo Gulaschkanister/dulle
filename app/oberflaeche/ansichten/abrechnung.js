@@ -5,7 +5,7 @@ import { nachAbschluss } from "../export.js";
 import { leseLokal, schreibeLokal } from "../app.js";
 import { filzkopf, kopf, meldung, spielerName } from "../bausteine.js";
 import { datumKurz, h, punkteText } from "../dom.js";
-import { erinnerung } from "../sicherung.js";
+import { erinnerung, nachAbschlussFragen } from "../sicherung.js";
 const ZULETZT = (rundeId) => `dulle.punktwert.${rundeId}`;
 const STUFEN = [0, 1, 2, 5, 10];
 /** Gewählter Punktwert je Abend, solange der Bildschirm offen ist (0 = ohne Geld). */
@@ -58,6 +58,8 @@ export function abrechnung(app, teile) {
         await app.speichere("sitzungAbgeschlossen", { endstand: { ...aktuell.summen }, ...(cent > 0 ? { punktwertCent: cent } : {}) }, { runde: r.id, sitzung: s.id });
         // Spec 005: an die eigene Seite, wenn eingerichtet. Fehler stören nie.
         void nachAbschluss(app);
+        // Spec 022 A: einmal fragen, ob die Runde jetzt als Datei gesichert wird.
+        nachAbschlussFragen(app, r.id);
     };
     const zahlungsListe = cent > 0 ? zahlungen(betraege) : [];
     const kachel = (titel, wert) => h("div", { class: "kachel" }, h("div", { class: "leise" }, titel), h("div", { class: "kachel-wert" }, wert));

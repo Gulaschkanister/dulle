@@ -43,6 +43,9 @@ export const EREIGNIS_TYPEN = [
     // Spec 013: Notfall-KI
     "kiUebernimmt",
     "kiGibtAb",
+    // Spec 039: KI-Stärken und Üben
+    "rundeGeaendert",
+    "kiStaerkeGeaendert",
     // Spec 026: Wizard als Schreiber
     "wizardPartieBegonnen",
     "wizardAngesagt",

@@ -72,6 +72,7 @@ export function pruefeAnGastgeber(n) {
                 return nurFelder(n, ["t", "eingabe"], ["korrigiere"]) && istObj(n["eingabe"])
                     && optional(n, "korrigiere", (x) => Number.isInteger(x) && x >= 1 && x <= 10_000);
             case "umbenennen": return nurFelder(n, ["t", "name"]) && text(n["name"], 200);
+            case "regelnOk": return nurFelder(n, ["t", "kennung"]) && typeof n["kennung"] === "string" && /^[0-9a-f]{16}$/.test(n["kennung"]);
             case "schluessel": return nurFelder(n, ["t", "s"]) && typeof n["s"] === "string" && SCHLUESSEL.test(n["s"]);
             default: return false;
         }

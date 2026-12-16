@@ -166,6 +166,8 @@ export class Mitspieler {
         this.meldung = null;
         this.senden({ t: "umbenennen", name });
     }
+    /** Spec 038: „Passt“ – einverstanden mit den Regeln dieser Kennung. */
+    regelnOk(kennung) { this.meldung = null; this.senden({ t: "regelnOk", kennung }); }
     /** Spec 016: Ein Spiel von Hand eintragen (zwischen zwei Spielen). Der Gastgeber rechnet die Punkte. */
     eintragBeginnt() { this.meldung = null; this.senden({ t: "eintragBeginnt" }); }
     eintragAbbrechen() { this.senden({ t: "eintragAbgebrochen" }); }

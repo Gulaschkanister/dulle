@@ -1,7 +1,9 @@
 // Der laufende Tisch auf diesem Gerät (Spec 010, 012, 030): Gastgeber oder Mitspieler, Einladungen per QR oder Link,
 // Rückkehr (QR oder still über den Raum), Übernahme, Verbindung zum Speicher. Verbindungsabbrüche sind ein normaler Zustand (netz-sicherheit, Wiederverbinden).
+import { staerkeVon } from "../kern/ki/staerke.js";
+import { staerkeImSpiel } from "../kern/projektion.js";
 import { neueUlid } from "../kern/ulid.js";
-import { FRAGE_NACH_MS, Gastgeber } from "../netz/gastgeber.js";
+import { FRAGE_NACH_MS, Gastgeber, zustandAusTischInfo } from "../netz/gastgeber.js";
 import { Mitspieler } from "../netz/mitspieler.js";
 import { tischUeberholt } from "../speicher/geraeteKennung.js";
 import { istBindung, rueckkehrZiel, tokenAblage } from "../netz/bindung.js";
@@ -18,6 +20,7 @@ import { codeAusText } from "../netz/sdp.js";
 import { leseLokal, schreibeLokal } from "./app.js";
 import { zuletztGenutzt } from "./regeln.js";
 import { vollbildAus } from "./vollbild.js";
+import { zugSpeichern } from "./zugSpeichern.js";
 const GESPEICHERT = "tisch";
 /** Nur für Tests (E2E): feste Seeds in dieser Reihenfolge, damit Hochzeit, Armut usw. sicher vorkommen. */
 const TEST_SEEDS = "dulle.test.seeds";
@@ -81,6 +84,8 @@ export const KEINE_DIREKTVERBINDUNG = "Ihr habt euch gefunden, aber eure Netze l
 const KLAPPT_NICHT = "Der Tisch antwortet nicht. Ist die App beim Gastgeber offen? Dann „Noch einmal versuchen“. Sitzt ihr zusammen, kann der Gastgeber auch „Ohne Internet (QR)“ wählen.";
 let aktiv = null;
 let offenerTisch = null;
+/** Spec 022 (Zugangsschutz): Gastgeber, deren Tisch dieses Gerät geschlossen hat; ein Zug, der noch schreibt, merkt ihn nicht mehr. */
+const geschlossen = new WeakSet();
 let uhr = null;
 let vermittlung = null;
 let gastgeberRaum = null;
@@ -228,17 +233,29 @@ export async function eroeffne(app, rundeId, profil, eigenerSpielerId, eigenerPl
     await app.kennung.gespeichert().catch(() => undefined);
     const g = new Gastgeber({
         rundeId, profil, geraet, ereignisse, ...(v ? { version: v } : {}), kiRechner: guteKi,
-        speichere: async (neu) => {
-            await app.speicher.fuegeHinzu(neu);
+        // Spec 039: Nur an der Übungsrunde darf der Seher sitzen (der Gastgeber prüft zusätzlich, dass kein anderer Mensch da ist).
+        uebung: istUebungsRunde(app, rundeId),
+        speichere: async (neu, zustand) => {
+            // Spec 022 C: Ein Zug schreibt Ereignisse und gemerkten Tisch in einer Transaktion. Wurde dieser Gastgeber währenddessen
+            // stillgelegt oder sein Tisch geschlossen (Übergabe, Abtreten), lebt der Tisch nicht wieder auf – sonst böte das Gerät
+            // „Zurück an den Tisch“ an und wäre ein zweiter Gastgeber (Zugangsschutz).
+            await speichereZug(neu, zustand);
             if (neu.some((e) => ["sitzungBegonnen", "spielBeendet", "spielEingetragen", "spielKorrigiert", "spielerAngelegt", "spielerUmbenannt", "spielNeuGegeben", "plaetzeGeaendert"].includes(e.typ)))
                 await app.ladeNeu();
         },
         merke: async (z) => {
-            offenerTisch = { rundeId, profil, eigenerSpielerId, zustand: z };
+            // Spec 038: Der Gastgeber kann die Regeln vor dem ersten Spiel ändern; gemerkt wird immer das aktuelle Profil.
+            offenerTisch = { rundeId, profil: g.profil, eigenerSpielerId, zustand: z };
             await app.speicher.setzeEinstellung(GESPEICHERT, offenerTisch);
         },
         ...(seed ? { seed } : {}),
     }, eigenerSpielerId, eigenerPlatz, zustand, uebernahme);
+    const speichereZug = zugSpeichern({
+        speicher: app.speicher, name: GESPEICHERT,
+        tisch: (z) => ({ rundeId, profil: g.profil, eigenerSpielerId, zustand: z }),
+        lebt: () => !g.stillgelegt && !geschlossen.has(g),
+        merke: (t) => { offenerTisch = t; },
+    });
     // Spec 025 B: Schlüssel dieses Tischs (bei Übernahme derselbe, den dieses Gerät dort schon als Mitspieler hatte).
     const schluessel = await tischSchluessel(app, g.zustand.tischId);
     g.ausweisen(schluessel.oeffentlich, (d) => signiere(schluessel.privat, d));
@@ -289,7 +306,7 @@ export async function eroeffneFuerAbend(app, sitzungId, eigenerSpielerId) {
         tischId: neueUlid(), eigenerPlatz: eigen.platz, sitzungId: s.id, spiel: null,
         plaetze: s.plaetze.map((p) => p.art === "mensch"
             ? { platz: p.platz, spielerId: p.spielerId, token: p.platz === eigen.platz ? token : null }
-            : { platz: p.platz, spielerId: `ki-${p.platz}`, token: null, ki: "platz" }),
+            : { platz: p.platz, spielerId: `ki-${p.platz}`, token: null, ki: "platz", staerke: staerkeImSpiel(s, p.platz, s.naechsteNr) }),
     };
     const nurKi = s.plaetze.every((p) => p.platz === eigen.platz || p.art === "ki");
     await eroeffne(app, r.id, s.profil, eigenerSpielerId, eigen.platz, zustand, undefined, nurKi);
@@ -298,16 +315,46 @@ export async function eroeffneFuerAbend(app, sitzungId, eigenerSpielerId) {
     return null;
 }
 /** Spec 016: Die Runde „Üben“ mit dem Spieler „Ich“; einmal angelegt, dann wiederverwendet. */
-const UEBEN = "dulle.uebenRunde";
+export const UEBEN = "dulle.uebenRunde";
+/** Spec 039: zuletzt gewählte Stärken beim Üben (Plätze 2, 3, 4). */
+export const UEBEN_STAERKE = "dulle.uebenStaerke";
+/** Spec 039: Ist das die Übungsrunde (markiert oder als solche gemerkt)? */
+export function istUebungsRunde(app, rundeId) {
+    return app.runde(rundeId)?.uebung === true || leseLokal(UEBEN) === rundeId;
+}
+/**
+ * Spec 039: Eine Übungsrunde von vor Spec 039 (erkannt über die gemerkte ID) wird beim Start einmal markiert, damit sie nie
+ * an die Homepage geht.
+ */
+export async function alteUebungMarkieren(app) {
+    const id = leseLokal(UEBEN);
+    const r = id ? app.runde(id) : undefined;
+    if (r && !r.uebung)
+        await app.speichere("rundeGeaendert", { uebung: true }, { runde: r.id });
+}
+/** Spec 039: Läuft schon ein Übungsabend (Tisch offen oder Abend nicht abgeschlossen)? Dann geht es ohne Stärke-Frage weiter. */
+export function uebenLaeuft(app) {
+    const id = leseLokal(UEBEN);
+    if (!id || !app.runde(id))
+        return false;
+    // Nur ein offener Übungstisch läuft. Nach „Üben beenden“ bleibt der Übungsabend offen, aber es kommt wieder „Wie stark?“.
+    return aktiv?.rundeId === id || offenerTisch?.rundeId === id;
+}
+/** Spec 039: die zuletzt beim Üben gewählten Stärken (sonst überall „Solide“, intern `normal`). */
+export function letzteUebenStaerken() {
+    const x = leseLokal(UEBEN_STAERKE) ?? {};
+    return { 2: staerkeVon(x["2"]), 3: staerkeVon(x["3"]), 4: staerkeVon(x["4"]) };
+}
 /**
  * Spec 016: Gegen die KI üben. Ein Tipp: Runde „Üben“ (beim ersten Mal anlegen), drei KI-Plätze, austeilen. Kein Netz.
- * Läuft schon ein Übungstisch oder ist ein Übungsabend offen, geht es dort weiter.
+ * Läuft schon ein Übungstisch oder ist ein Übungsabend offen, geht es dort weiter (Spec 039: mit den gewählten Stärken ab
+ * dem nächsten Spiel).
  */
-export async function ueben(app) {
+export async function ueben(app, staerken = letzteUebenStaerken()) {
     let rundeId = leseLokal(UEBEN);
     if (!rundeId || !app.runde(rundeId)) {
         rundeId = app.neueId();
-        if (!(await app.speichere("rundeAngelegt", { name: "Üben" }, { runde: rundeId })))
+        if (!(await app.speichere("rundeAngelegt", { name: "Üben", uebung: true }, { runde: rundeId })))
             return "Die Übungsrunde konnte nicht angelegt werden.";
         if (!(await app.speichere("spielerAngelegt", { spielerId: app.neueId(), name: "Ich" }, { runde: rundeId })))
             return "Die Übungsrunde konnte nicht angelegt werden.";
@@ -329,13 +376,24 @@ export async function ueben(app) {
         const f = await eroeffneFuerAbend(app, offen.sitzung.id, ich.id);
         if (f)
             return f;
-        await aktiv.gastgeber.naechstesSpiel();
+        // Spec 039: Die eben gewählten Stärken gelten ab dem nächsten Spiel dieses Übungsabends.
+        const g = aktiv.gastgeber;
+        schreibeLokal(UEBEN_STAERKE, staerken);
+        for (const p of [2, 3, 4]) {
+            if (g.zustand.plaetze[p - 1]?.ki !== "platz" || g.naechsteStaerke(p) === staerken[p])
+                continue;
+            const f2 = await g.setzeStaerke(p, staerken[p]);
+            if (f2)
+                return f2;
+        }
+        await g.naechstesSpiel();
         return null;
     }
     await eroeffne(app, rundeId, zuletztGenutzt(r), ich.id, 1, undefined, undefined, true);
     const g = aktiv.gastgeber;
+    schreibeLokal(UEBEN_STAERKE, staerken);
     for (const p of [2, 3, 4]) {
-        const f = g.setzeKi(p);
+        const f = g.setzeKi(p, staerken[p]);
         if (f)
             return f;
     }
@@ -796,18 +854,7 @@ export async function uebernehmen(app, zustandVomGastgeber, tischInfo, geplant) 
         return;
     const eigenesToken = ablage.tokenFuer(tischInfo.tischId) ?? null;
     ohneTurnHinweis = false;
-    const zustand = zustandVomGastgeber ?? {
-        tischId: tischInfo.tischId, eigenerPlatz: ich, sitzungId: tischInfo.sitzungId, spiel: null,
-        // Die Tokens der anderen kennt dieses Gerät nicht: Sie kommen zurück, indem sie sich auswählen.
-        plaetze: tischInfo.plaetze.map((p) => ({
-            platz: p.platz, spielerId: p.spielerId, token: p.platz === ich ? eigenesToken : null, ki: p.ki,
-            // Spec 021 G2/G3: Schlüssel und Token-Hashes der anderen, damit sie mit ihrem Token zurückkommen.
-            tokenHash: p.tokenHash ?? null, schluessel: p.platz === ich ? null : p.schluessel ?? null,
-        })),
-        nummer: tischInfo.nummer ?? 1,
-        // Derselbe Raum: Die anderen finden den neuen Gastgeber ohne neuen Scan (Spec 030).
-        ...(tischInfo.raum ? { raum: tischInfo.raum } : {}),
-    };
+    const zustand = zustandVomGastgeber ?? zustandAusTischInfo(tischInfo, ich, eigenesToken);
     aktiv?.client?.trennen();
     await eroeffne(app, tischInfo.rundeId, tischInfo.profil, eigenerSpielerId, ich, zustand, { vonGeraet: tischInfo.gastgeberGeraet, geplant });
     // Spec 019 F: Andere Menschen am Tisch, der Tisch hat einen Raum (Link), dieses Gerät aber keinen TURN: Hinweis.
@@ -831,14 +878,24 @@ export async function abendBeenden(app, ueben = false) {
  * Spec 017 (Prüfer): Der Gastgeber schließt den Tisch, nachdem er allen etwas Letztes gesagt hat. Er wird sofort
  * stillgelegt (keine Ereignisse, kein Merken mehr), der gespeicherte Tisch ist weg. Kanäle und Raum (Link-Gäste) bleiben
  * noch 1,5 s offen, damit die letzte Nachricht ankommt (pc.close() und room.leave() verwerfen den Puffer).
+ * Spec 034: Das gilt für jeden Weg, auf dem der Gastgeber seinen Tisch schließt; `schliesseTisch` ruft es selbst auf.
  */
-async function tischZuMitFrist(app, g) {
+function gastgeberZuMitFrist(app, g) {
     g.stilllegen();
     tischSchluesselVergessen(app, g.zustand.tischId);
     const raum = gastgeberRaum;
     gastgeberRaum = null;
-    await schliesseTisch(app);
     setTimeout(() => { g.schliesseAlle(); raum?.verlasse(); }, 1500);
+}
+async function tischZuMitFrist(app, g) {
+    if (aktiv?.gastgeber === g)
+        await schliesseTisch(app);
+    else if (!g.stillgelegt) {
+        // Inzwischen ist ein anderer Tisch aktiv: Dessen Raum bleibt unberührt (Sicherheit/Zugangsschutz 034, Hinweis).
+        g.stilllegen();
+        tischSchluesselVergessen(app, g.zustand.tischId);
+        setTimeout(() => g.schliesseAlle(), 1500);
+    }
 }
 /**
  * Spec 031: Ein Beitritt, der gescheitert ist (nie einen Platz, keine Verbindung), steht einem neuen nicht im Weg. Vor dem
@@ -859,6 +916,12 @@ export async function schliesseTisch(app, vollbildBehalten = false) {
     void sperre?.release().catch(() => undefined);
     sperre = null;
     if (aktiv?.rolle === "gastgeber") {
+        // Spec 034: Noch nicht stillgelegt (z. B. „Zur Abrechnung“ nach der gemeinsamen Wahl, „Tisch schließen“ in der Wartestube):
+        // jetzt stilllegen und die Verbindungen mit Frist schließen. Übergabe und Abtreten haben das schon selbst erledigt.
+        if (aktiv.gastgeber && !aktiv.gastgeber.stillgelegt)
+            gastgeberZuMitFrist(app, aktiv.gastgeber);
+        if (aktiv.gastgeber)
+            geschlossen.add(aktiv.gastgeber);
         offenerTisch = null;
         await app.speicher.setzeEinstellung(GESPEICHERT, null);
     }

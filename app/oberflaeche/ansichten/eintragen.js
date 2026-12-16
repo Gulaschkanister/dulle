@@ -1,6 +1,7 @@
 // Spiel eintragen (Mockup „Schreiber · Spiel eintragen“): Modus „Nur Punkte“ (Spec 001) und Rechner (Spec 002).
 // Tipp-Budget Nur Punkte: zwei Gewinner + „Spiel eintragen“. Rechner: zwei Re-Spieler + Augen + „Spiel eintragen“.
-import { ansagenErlaubt, armutErlaubt, bockErlaubt, hochzeitPraemie, soloFaktor, sonderpunkteErlaubt } from "../../kern/profile.js";
+import { ansagenErlaubt, armutErlaubt, bockErlaubt, hochzeitPraemie, soliErlaubt, soloFaktor, sonderpunkteErlaubt } from "../../kern/profile.js";
+import { istSpassSolo, soloartName } from "../../kern/spiel/anzeige.js";
 import { spielAusEintrag, entwurfErledigt } from "../../kern/eintrag.js";
 import { platzSchluessel } from "../../kern/typen.js";
 import { aufschluesselung } from "../../kern/wertung.js";
@@ -22,7 +23,9 @@ addEventListener("hashchange", () => {
 const schluessel = (sitzungId, nr) => `dulle.entwurf.${sitzungId}.${nr}`;
 const MODUS = (rundeId) => `dulle.modus.${rundeId}`;
 const STUFEN = ["ansage", "k90", "k60", "k30", "schwarz"];
-const SOLOARTEN = [["damen", "Damen"], ["buben", "Buben"], ["fleischlos", "Fleischlos"], ["kreuz", "Kreuz"], ["pik", "Pik"], ["herz", "Herz"], ["karo", "Karo"], ["still", "Still"]];
+const SOLOARTEN = [["damen", "Damen"], ["buben", "Buben"], ["fleischlos", "Fleischlos"], ["kreuz", "Kreuz"], ["pik", "Pik"], ["herz", "Herz"], ["karo", "Karo"]];
+/** Spec 037: Spaßsoli nur, wenn das Profil sie eingeschaltet hat; „Still“ (stille Hochzeit) immer zuletzt. */
+const soloartenFuer = (profil) => [...SOLOARTEN, ...soliErlaubt(profil).filter(istSpassSolo).map((a) => [a, soloartName(a)]), ["still", "Still"]];
 const SP_TEXT = { fuchs: "Fuchs gefangen", doppelkopf: "Doppelkopf", karlchen: "Karlchen" };
 function startEntwurf(r, s, korrigiereNr) {
     const letztes = [...s.spiele].reverse().find((sp) => !sp.verworfen);
@@ -321,7 +324,7 @@ export function eintragen(app, teile) {
                 onclick: () => aendern({ rArt: a, rRe: a === "solo" ? entwurf.rRe.slice(-1) : entwurf.rRe }),
             }, { normal: "Normal", hochzeit: "Hochzeit", armut: "Armut", solo: "Solo" }[a]))),
             art === "solo"
-                ? h("div", { class: "chips", role: "group", "aria-label": "Soloart" }, SOLOARTEN.map(([id, text]) => h("button", { class: "wahl", "aria-pressed": String(entwurf.rSoloart === id), onclick: () => aendern({ rSoloart: id }) }, text)))
+                ? h("div", { class: "chips", role: "group", "aria-label": "Soloart" }, soloartenFuer(profil).map(([id, text]) => h("button", { class: "wahl", "aria-pressed": String(entwurf.rSoloart === id), onclick: () => aendern({ rSoloart: id }) }, text)))
                 : null,
             h("div", { class: "gruppe" }, h("div", { id: "wer", style: "font-size: 14px; font-weight: 600" }, reFrage), h("div", { class: "raster-2", role: "group", "aria-labelledby": "wer" }, amTisch.map((id) => {
                 const gewaehlt = entwurf.rRe.includes(id);

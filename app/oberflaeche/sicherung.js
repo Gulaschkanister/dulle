@@ -3,13 +3,21 @@
 import { dateiname, exportiere } from "../kern/austausch.js";
 import { leseLokal, schreibeLokal } from "./app.js";
 import { datumKurz, h, heute } from "./dom.js";
+import { speicherWackelt } from "../speicher/persistenz.js";
 const GESICHERT = (rundeId) => `dulle.gesichert.${rundeId}`;
-/** Spiele, die seit der letzten Sicherung eingetragen wurden. */
+/** Spec 022 A: Was als Spiel zählt – eingetragen, live gespielt (`spielBeendet`) oder eine Wizard-Runde. */
+const SPIEL = new Set(["spielEingetragen", "spielBeendet", "wizardRunde"]);
+/** Spiele und Abschlüsse, die seit der letzten Sicherung dazugekommen sind. */
 export function ungesichert(app, rundeId) {
     const stand = leseLokal(GESICHERT(rundeId));
-    const spiele = app.ereignisse.filter((e) => e.runde === rundeId && (e.typ === "spielEingetragen" || e.typ === "wizardRunde") && (!stand || e.id > stand.bisId)).length;
-    return { spiele, zuletzt: stand?.datum ?? null };
+    const neu = app.ereignisse.filter((e) => e.runde === rundeId && (!stand || e.id > stand.bisId));
+    return {
+        spiele: neu.filter((e) => SPIEL.has(e.typ)).length,
+        abschluesse: neu.filter((e) => e.typ === "sitzungAbgeschlossen").length,
+        zuletzt: stand?.datum ?? null,
+    };
 }
+const spieleText = (n) => `${n} ${n === 1 ? "Spiel" : "Spiele"}`;
 /** Exportiert die Runde: Teilen-Menü mit Datei, wo möglich, sonst Download. */
 export async function sichern(app, r) {
     await app.festschreiben();
@@ -64,7 +72,7 @@ export async function laden(app, text) {
         rundeId = JSON.parse(text).runde?.id;
     }
     catch { /* schon geprüft */ }
-    const teile = [`${antwort.neu} ${antwort.neu === 1 ? "neues Ereignis" : "neue Ereignisse"} übernommen, ${antwort.vorhanden} waren schon da.`];
+    const teile = [`${antwort.neu} ${antwort.neu === 1 ? "neuer Eintrag" : "neue Einträge"} übernommen, ${antwort.vorhanden} waren schon da.`];
     if (antwort.konflikte > 0)
         teile.push(`${antwort.konflikte} widersprüchliche Einträge: bitte die markierten Spiele prüfen.`);
     if (antwort.unbekannteTypen > 0)
@@ -75,18 +83,34 @@ export async function laden(app, text) {
 }
 /** Bereich „Sicherung“ auf der Runden-Seite. */
 export function sicherungsBereich(app, r) {
-    const { spiele, zuletzt } = ungesichert(app, r.id);
-    const warnen = spiele > 0 && app.hinweisHomeBildschirm;
+    const { spiele, abschluesse, zuletzt } = ungesichert(app, r.id);
+    const offen = spiele > 0 || abschluesse > 0;
+    const warnen = offen && speicherWackelt(app);
+    const was = spiele > 0 ? spieleText(spiele) : "Abschluss";
     const zeile = zuletzt
-        ? `Zuletzt gesichert: ${datumKurz(zuletzt)}${spiele > 0 ? ` · ${spiele} ${spiele === 1 ? "Spiel" : "Spiele"} seitdem` : " · alles gesichert"}`
-        : spiele > 0 ? `Noch nie gesichert · ${spiele} ${spiele === 1 ? "Spiel" : "Spiele"}` : "Noch nichts zu sichern.";
-    return h("section", { class: "gruppe", "aria-labelledby": "sicherung-titel" }, h("h2", { id: "sicherung-titel" }, "Sicherung"), h("p", { class: "leise", style: `margin: 0${warnen ? "; color: var(--warning)" : ""}`, "data-sicherung": "" }, zeile, warnen ? " · Im Browser ohne Home-Bildschirm kann das iPhone die Daten nach 7 Tagen löschen." : ""), h("div", { class: "gruppe", style: "gap: 8px" }, h("button", { class: "knopf", "data-fokus": "sichern", onclick: () => void sichern(app, r) }, "Als Datei sichern"), ladenKnopf(app)));
+        ? `Zuletzt gesichert: ${datumKurz(zuletzt)}${offen ? ` · ${was} seitdem` : " · alles gesichert"}`
+        : offen ? `Noch nie gesichert · ${was}` : "Noch nichts zu sichern.";
+    return h("section", { class: "gruppe", "aria-labelledby": "sicherung-titel" }, h("h2", { id: "sicherung-titel" }, "Sicherung"), h("p", { class: "leise", style: `margin: 0${warnen ? "; color: var(--warning)" : ""}`, "data-sicherung": "" }, zeile, warnen ? (app.hinweisHomeBildschirm ? " · Im Browser ohne Home-Bildschirm kann das iPhone die Daten nach 7 Tagen löschen." : " · Speicher kann vom Browser gelöscht werden.") : ""), h("div", { class: "gruppe", style: "gap: 8px" }, h("button", { class: "knopf", "data-fokus": "sichern", onclick: () => void sichern(app, r) }, "Als Datei sichern"), ladenKnopf(app)));
 }
 /** Ruhige Erinnerung nach dem Abschluss. Blockiert nichts. */
 export function erinnerung(app, r) {
-    const { spiele } = ungesichert(app, r.id);
-    if (spiele === 0)
+    const { spiele, abschluesse } = ungesichert(app, r.id);
+    if (spiele === 0 && abschluesse === 0)
         return null;
-    return h("div", { class: `hinweis${app.hinweisHomeBildschirm ? "" : " info"}`, role: "note" }, h("div", { style: "flex-grow: 1" }, `${spiele} ${spiele === 1 ? "Spiel" : "Spiele"} noch nicht gesichert`), h("button", { class: "knopf text", style: "min-height: 0", onclick: () => void sichern(app, r) }, "Jetzt sichern"));
+    return h("div", { class: `hinweis${speicherWackelt(app) ? "" : " info"}`, role: "note" }, h("div", { style: "flex-grow: 1" }, spiele > 0 ? `${spieleText(spiele)} noch nicht gesichert` : "Abschluss noch nicht gesichert"), h("button", { class: "knopf text", style: "min-height: 0", onclick: () => void sichern(app, r) }, "Jetzt sichern"));
+}
+// ---------- Spec 022 A: Nach „Abend abschließen“ einmal fragen ----------
+/**
+ * Gleich nach dem Abschluss: Ist etwas ungesichert, fragt das Gerät einmal, ob es die Runde als Datei sichert. Nach dem Abschluss,
+ * damit die Datei auch den Endstand enthält und danach keine Erinnerung mehr kommt (UI-Spezialist, Erstnutzer).
+ */
+export function nachAbschlussFragen(app, rundeId) {
+    const r = app.runde(rundeId);
+    if (!r)
+        return;
+    const { spiele, abschluesse } = ungesichert(app, r.id);
+    if (spiele === 0 && abschluesse === 0)
+        return;
+    app.zeigeBlatt(h("div", { class: "gruppe", "data-runde-sichern": "" }, h("div", { class: "blatt-kopf" }, h("h2", {}, "Runde sichern?")), h("p", { class: "leise", style: "margin: 0" }, "Der Abend ist abgeschlossen. Als Datei aufheben, falls dieses Handy verloren geht. Die Datei enthält die ganze Runde."), h("div", { class: "raster-2" }, h("button", { class: "knopf haupt", "data-fokus": "runde-sichern", onclick: async () => { app.zeigeBlatt(null); await sichern(app, r); } }, "Als Datei sichern"), h("button", { class: "knopf", "data-fokus": "runde-sichern-spaeter", onclick: () => app.zeigeBlatt(null) }, "Später"))));
 }
 //# sourceMappingURL=sicherung.js.map

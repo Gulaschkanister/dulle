@@ -40,15 +40,89 @@ export class EreignisSpeicher {
     /**
      * Hängt Ereignisse an, alle in einer Transaktion. Bekannte IDs werden übersprungen.
      * Ein Ereignis mit Formfehler bricht alles ab, bevor geschrieben wird.
+     * Spec 022 C: ohne den ganzen Bestand zu lesen (einzeln mit `add`; eine vorhandene ID wird übersprungen). Mit `einstellung`
+     * (z. B. der gemerkte Tisch nach einem Zug) steht sie in derselben Transaktion: beides oder nichts.
      */
-    async fuegeHinzu(ereignisse) {
+    async fuegeHinzu(ereignisse, einstellung) {
         for (const e of ereignisse) {
             const fehler = pruefeForm(e);
             if (fehler.length > 0)
                 throw new Error(`Ereignis ${e.id} ist fehlerhaft: ${fehler.join("; ")}`);
         }
-        const { neu, vorhanden } = await this.schreibeNeue(ereignisse);
-        return { neu: neu.length, vorhanden };
+        return this.haengeAn(ereignisse, einstellung);
+    }
+    /**
+     * Schreibt einzeln mit `add`. Eine schon vorhandene ID (ConstraintError) wird übersprungen, ohne die Transaktion abzubrechen.
+     * Nur für ein neues `rundeAngelegt` liest es die Ereignisse dieser einen Runde (Index), nie den ganzen Bestand.
+     * Alles läuft in Callbacks derselben Transaktion (Fallstrick IndexedDB: kein `await` dazwischen).
+     */
+    async haengeAn(eingehend, einstellung) {
+        const tx = this.db.transaction(einstellung ? [EREIGNISSE, EINSTELLUNGEN] : [EREIGNISSE], "readwrite");
+        const store = tx.objectStore(EREIGNISSE);
+        let neu = 0;
+        let vorhanden = 0;
+        const gesehen = new Set();
+        const eindeutig = eingehend.filter((e) => {
+            if (gesehen.has(e.id)) {
+                vorhanden++;
+                return false;
+            }
+            gesehen.add(e.id);
+            return true;
+        });
+        // Wirft etwas mitten im Schreiben (z. B. ein nicht klonbarer Tisch), wird die ganze Transaktion verworfen: Sonst blieben
+        // die schon angehängten Ereignisse ohne den Tisch stehen.
+        let fehler = null;
+        const schreibe = (liste) => {
+            try {
+                schreibeAlle(liste);
+            }
+            catch (e) {
+                fehler = e;
+                tx.abort();
+            }
+        };
+        const schreibeAlle = (liste) => {
+            for (const e of liste) {
+                const anfrage = store.add(e);
+                anfrage.onsuccess = () => { neu++; };
+                anfrage.onerror = (ereignis) => {
+                    if (anfrage.error?.name !== "ConstraintError")
+                        return; // anderer Fehler: Transaktion bricht ab, nichts bleibt
+                    ereignis.preventDefault();
+                    ereignis.stopPropagation();
+                    vorhanden++;
+                };
+            }
+            if (einstellung)
+                tx.objectStore(EINSTELLUNGEN).put({ name: einstellung.name, wert: einstellung.wert });
+        };
+        // Spec 026 (Nachtrag): kein zweites Anlegen einer Runde, die es hier schon gibt – nur dann wird die Runde gelesen.
+        const runden = [...new Set(eindeutig.filter((e) => e.typ === "rundeAngelegt").map((e) => e.runde))];
+        if (runden.length === 0)
+            schreibe(eindeutig);
+        else {
+            const vorher = [];
+            let offen = runden.length;
+            for (const runde of runden) {
+                const lesen = store.index("runde").getAll(runde);
+                lesen.onsuccess = () => {
+                    vorher.push(...lesen.result.filter((e) => e.typ === "rundeAngelegt"));
+                    if (--offen === 0) {
+                        schreibe(ohneZweitesAnlegen(vorher, eindeutig).behalten); // abgelehnte zählen nicht (wie beim Import)
+                    }
+                };
+            }
+        }
+        try {
+            await fertig(tx);
+        }
+        catch (e) {
+            throw fehler ?? e;
+        }
+        if (fehler)
+            throw fehler;
+        return { neu, vorhanden };
     }
     /** Import einer Exportdatei als eine Transaktion: alles oder nichts. */
     async importiere(eingabe) {
@@ -60,7 +134,7 @@ export class EreignisSpeicher {
         return { ok: true, neu: neu.length, vorhanden, unbekannteTypen, konflikte };
     }
     /**
-     * Liest den Bestand und schreibt die neuen Ereignisse in derselben Transaktion. Gelesen und
+     * Import: liest den Bestand (für Konflikte und Meldung) und schreibt die neuen Ereignisse in derselben Transaktion. Gelesen und
      * geschrieben wird im selben Callback, damit die Transaktion dazwischen nicht schließt.
      */
     async schreibeNeue(eingehend) {

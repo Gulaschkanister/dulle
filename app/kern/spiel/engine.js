@@ -1,6 +1,6 @@
 // Spielengine (Spec 008, 014): ein Spiel als reine Zustandsmaschine. Kennt alle Karten; nach außen geht nur sichtFuer().
 // Regeln und Quellen: .claude/skills/doppelkopf-regeln/grundregeln.md, varianten.md. Kein DOM, kein Netz.
-import { ansagenErlaubt, armutErlaubt, armutMitHochzeit, armutOhneTrumpf, armutRegel, hochzeitKlaerung, mitNeunen, neuMischenAbKoenigen, schweinchenAn, soliErlaubt, soloAufspiel, zweiteDulle, } from "../profile.js";
+import { ansagenErlaubt, armutErlaubt, armutMitHochzeit, armutOhneTrumpf, armutRegel, hochzeitKlaerung, mitNeunen, neuMischenAbKoenigen, schweinchenAn, schweinchenImHochzeitSolo, schweinchenOffenGemeldet, soliErlaubt, soloAufspiel, zweiteDulle, } from "../profile.js";
 import { spielAusRechner } from "../wertung.js";
 import { augen, karte, kartensatz, mische, teile } from "./karten.js";
 import { erlaubteKarten, istTrumpf, sortiereHand, stichGewinner, trumpfZahl } from "./stich.js";
@@ -338,6 +338,11 @@ function klaereHochzeit(s, st) {
     else if (s.stiche.length >= 3) {
         s.allein = true;
         s.klaerungsStich = 3;
+        // Spec 043: Hochzeit-Solo „ohne“ – ab jetzt sind die Füchse wieder normale Karo-Asse.
+        if (s.schweinchen !== null && !schweinchenImHochzeitSolo(s.profil)) {
+            s.schweinchenWeg = s.schweinchen;
+            s.schweinchen = null;
+        }
     }
 }
 // ---------- Ende und Wertung ----------
@@ -417,7 +422,13 @@ export function sichtFuer(s, ich) {
             vorbehalte[p] = { art: "vorbehalt" };
     }
     const gespielt = [...s.stiche.flatMap((st) => st.karten), ...s.stich];
-    const schweinchenOffen = s.schweinchen !== null && (s.schweinchen === ich || gespielt.some((g) => g.platz === s.schweinchen && ohneKopie(g.karte) === "karo-A"));
+    // Spec 043: offen gemeldet → alle wissen es; still → der Besitzer, und die anderen erst nach seinem ersten Fuchs.
+    const fuchsVon = (wer, karten) => karten.some((g) => g.platz === wer && ohneKopie(g.karte) === "karo-A");
+    const kennt = (wer, karten) => wer !== null && wer !== undefined
+        && (wer === ich || schweinchenOffenGemeldet(s.profil) || fuchsVon(wer, karten));
+    const schweinchenOffen = kennt(s.schweinchen, gespielt);
+    // Verfallenes Schweinchen (Hochzeit ohne Partner): nur wer es vor dem Verfall wusste – ein Fuchs danach verrät nichts mehr.
+    const vorVerfall = s.stiche.slice(0, s.klaerungsStich ?? 0).flatMap((st) => st.karten);
     const a = s.armut;
     return {
         spielNr: s.spielNr, phase: s.phase, ich, vorhand: s.vorhand, amZug: s.amZug,
@@ -440,6 +451,7 @@ export function sichtFuer(s, ich) {
             ...(ich === s.partner && ich !== s.hauptspieler ? { zurueck: [...a.zurueck] } : {}),
         } : null,
         schweinchen: schweinchenOffen ? s.schweinchen : null,
+        schweinchenWeg: kennt(s.schweinchenWeg, vorVerfall) ? s.schweinchenWeg : null,
         eigenePartei,
         bekanntePartei: bekanntePartei(s),
         ergebnis: s.ergebnis ? structuredClone(s.ergebnis) : null,

@@ -19,4 +19,12 @@ export function brauchtHomeBildschirmHinweis(u) {
     const alsApp = u.standalone === true || u.displayModeStandalone;
     return ios && !alsApp;
 }
+/** Spec 022 B: Zeile in den Einstellungen, Abschnitt „Sicherung“. */
+export function speicherText(status) {
+    return status === "dauerhaft" ? "Speicher: dauerhaft" : "Speicher: kann vom Browser gelöscht werden. Sichere deine Runden regelmäßig: in der Runde „Als Datei sichern“.";
+}
+/** Spec 022 B: Erinnerung ans Sichern als Warnung – auf dem iPhone im Browser oder wenn der Speicher nicht dauerhaft ist. */
+export function speicherWackelt(u) {
+    return u.hinweisHomeBildschirm || u.persistenz !== "dauerhaft";
+}
 //# sourceMappingURL=persistenz.js.map

@@ -1,7 +1,7 @@
 // Service Worker (Spec 001): speichert alle App-Dateien und liefert sie offline aus.
 // VERSION und DATEIEN setzt werkzeuge/bauen.mjs beim Bauen ein.
 
-const VERSION = "0.1.0-2adbbb89b0";
+const VERSION = "0.1.0-29cabc729c";
 const DATEIEN = [
   "./",
   "./app/kern/abrechnung.js",
@@ -28,6 +28,7 @@ const DATEIEN = [
   "./app/kern/kennzahlen/typen.js",
   "./app/kern/ki/gut.js",
   "./app/kern/ki/notfall.js",
+  "./app/kern/ki/staerke.js",
   "./app/kern/profile.js",
   "./app/kern/projektion.js",
   "./app/kern/schnell.js",
@@ -36,6 +37,7 @@ const DATEIEN = [
   "./app/kern/spiel/karten.js",
   "./app/kern/spiel/stich.js",
   "./app/kern/typen.js",
+  "./app/kern/uebung.js",
   "./app/kern/ulid.js",
   "./app/kern/wertung.js",
   "./app/kern/wizard.js",
@@ -50,6 +52,7 @@ const DATEIEN = [
   "./app/netz/kiSpieler.js",
   "./app/netz/mitspieler.js",
   "./app/netz/netztest.js",
+  "./app/netz/profilbilder.js",
   "./app/netz/protokoll.js",
   "./app/netz/raum.js",
   "./app/netz/relays.js",
@@ -80,16 +83,21 @@ const DATEIEN = [
   "./app/oberflaeche/einladungScan.js",
   "./app/oberflaeche/export.js",
   "./app/oberflaeche/foto.js",
+  "./app/oberflaeche/installHilfe.js",
   "./app/oberflaeche/karten.js",
   "./app/oberflaeche/kiRechner.js",
+  "./app/oberflaeche/profilbilder.js",
   "./app/oberflaeche/qr.js",
   "./app/oberflaeche/regeln.js",
   "./app/oberflaeche/routen.js",
   "./app/oberflaeche/sicherung.js",
   "./app/oberflaeche/sitzwahl.js",
+  "./app/oberflaeche/staerke.js",
   "./app/oberflaeche/tisch.js",
   "./app/oberflaeche/verbindungsHilfe.js",
   "./app/oberflaeche/vollbild.js",
+  "./app/oberflaeche/zugSpeichern.js",
+  "./app/speicher/bilder.js",
   "./app/speicher/geraeteKennung.js",
   "./app/speicher/persistenz.js",
   "./app/speicher/speicher.js",

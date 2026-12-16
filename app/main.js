@@ -1,7 +1,10 @@
 // Startpunkt der App: Speicher öffnen, Datenverlust vorbeugen, Service Worker anmelden, Oberfläche zeichnen.
-import { App } from "./oberflaeche/app.js";
+import { App, schreibeLokal } from "./oberflaeche/app.js";
+import { INSTALLIERT } from "./oberflaeche/bausteine.js";
+import { exportAusloeserAnmelden } from "./oberflaeche/export.js";
 import { ladeKartensaetze } from "./oberflaeche/karten.js";
-import { alteTokensAufraeumen, ladeOffenenTisch } from "./oberflaeche/tisch.js";
+import { ladeProfilbilder } from "./oberflaeche/profilbilder.js";
+import { alteTokensAufraeumen, alteUebungMarkieren, ladeOffenenTisch } from "./oberflaeche/tisch.js";
 import { routen } from "./oberflaeche/routen.js";
 import { bittePersistenz, brauchtHomeBildschirmHinweis } from "./speicher/persistenz.js";
 import { EreignisSpeicher } from "./speicher/speicher.js";
@@ -36,16 +39,25 @@ async function los() {
     // offener Abend öffnete sich nur manchmal (Tester 2026-11-08).
     addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); app.installAngebot = e; if (!app.ersteAnsicht)
         app.zeichne(); });
-    addEventListener("appinstalled", () => { app.installAngebot = null; if (!app.ersteAnsicht)
+    addEventListener("appinstalled", () => { app.installAngebot = null; schreibeLokal(INSTALLIERT, true); if (!app.ersteAnsicht)
         app.zeichne(); });
     // Spec 017 H: Knopf „Vollbild“ verschwindet im Vollbild und kommt nach dem Verlassen wieder.
     document.addEventListener("fullscreenchange", () => { if (!app.ersteAnsicht)
         app.zeichne(); });
-    await speicher.setzeEinstellung("persistenz", await bittePersistenz(navigator.storage));
+    app.persistenz = await bittePersistenz(navigator.storage);
+    await speicher.setzeEinstellung("persistenz", app.persistenz);
     await ladeKartensaetze(speicher);
     await ladeOffenenTisch(app);
     alteTokensAufraeumen();
     await app.start();
+    // Spec 041: gespeicherte Profilbilder zeigen (auch offline).
+    void ladeProfilbilder(app);
+    // Spec 039: alte Übungsrunde markieren, bevor irgendetwas exportiert wird.
+    const markiert = await alteUebungMarkieren(app).then(() => true, () => false);
+    // Spec 040: Ist die Homepage erreichbar, geht von selbst hin, was dort fehlt – nur wenn alte Übungsrunden markiert sind
+    // (Sicherheit 040). Sonst bleibt es bei „Abend abschließen“ und „Jetzt senden“.
+    if (markiert)
+        exportAusloeserAnmelden(app);
     meldeServiceWorkerAn(app);
 }
 function meldeServiceWorkerAn(app) {

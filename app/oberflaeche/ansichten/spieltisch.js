@@ -1,21 +1,27 @@
 // Spieltisch (Spec 010, Mockup „Spieltisch“, Handy quer). Zeigt nur die eigene Sicht; jede Aktion geht an den Gastgeber.
 import { fingerabdruckAusText } from "../../netz/sdp.js";
+import { STAERKE_NAME, staerkeAendernBlatt } from "../staerke.js";
 import { farbName } from "../../kern/kartensatz.js";
-import { hochzeitKlaerung, mitNeunen, soliErlaubt, zweiteDulle } from "../../kern/profile.js";
+import { augenEigeneStiche, hochzeitKlaerung, mitNeunen, soliErlaubt, zweiteDulle } from "../../kern/profile.js";
 import { vornImStich } from "../../kern/spiel/engine.js";
-import { ansageWartetAufKlaerung, SOLONAME, soloAnsage, soloEndeTitel, soloImSpiel, soloParteiText, spielartText, trumpfText } from "../../kern/spiel/anzeige.js";
+import { ansageWartetAufKlaerung, dulleHinweis, eigeneStiche, parteiText, parteiVon, seiteVon, soloAnsage, soloartName, trumpfReihe, soloEndeTitel, soloImSpiel, soloParteiText, spielartText, trumpfKurz, trumpfText } from "../../kern/spiel/anzeige.js";
 import { karte as karteDaten } from "../../kern/spiel/karten.js";
 import { bedienFarbe, stichGewinner } from "../../kern/spiel/stich.js";
 import { aufschluesselung, spielAusRechner } from "../../kern/wertung.js";
-import { bewegungMs, kopf } from "../bausteine.js";
+import { bewegungMs, geraet, installBlatt, kopf } from "../bausteine.js";
+import { leseLokal, schreibeLokal } from "../app.js";
+import { tischHinweisZeigen } from "../installHilfe.js";
 import { h, punkteText } from "../dom.js";
+import { avatar } from "../profilbilder.js";
 import { karte, kartensatz } from "../karten.js";
 import { qrCode, scanne } from "../qr.js";
+import { regelnAnsehenBlatt } from "../regeln.js";
 import { abendBeenden, darfUebernehmen, fortsetzenAlsMitspieler, mitEchtenKartenWeiter, RAUM_GEDULD_MS, raumOffen, letzterStand, schliesseTisch, tisch, uebergeben, uebernehmen, wachBleiben, zurueckkehren, } from "../tisch.js";
-import { istVollbild, querSperren, vollbildAn, vollbildSinnvoll } from "../vollbild.js";
+import { istVollbild, querSperren, vollbildAn, vollbildSinnvoll, vollbildZurueck } from "../vollbild.js";
 const STUFE_TEXT = { ansage: "", k90: "keine 90", k60: "keine 60", k30: "keine 30", schwarz: "schwarz" };
 const LAGE = ["unten", "links", "oben", "rechts"];
 // Zustand nur dieser Ansicht (kein Spielzustand): Schritte in Dialogen, Auswahl bei der Armut-Rückgabe, letzter Stich.
+/** `partnerWahl`: Spec 037 – mit Spaßsoli fragt die Hochzeit den Partner in einem eigenen Schritt (sonst passt die Abfrage quer nicht). */
 let vorbehaltSchritt = { spielNr: 0, wahl: false, klaerung: "fehl" };
 let rueckgabe = { spielNr: 0, karten: new Set() };
 let letzterStich = null;
@@ -47,6 +53,10 @@ export function spieltisch(app) {
     // Spec 021: Ein Tisch ist da, aber noch keine Sicht (zwischen zwei Spielen, nach einer Übernahme): warten statt
     // „Kein Tisch offen“.
     if (t && c && ti && !s) {
+        // Spec 035 (Prüfer): Auch ohne Sicht (z. B. nach einer Übernahme) geht „Abend beendet“ vor „Verbindung wird aufgebaut …“.
+        if (ti.beendet && t.rolle === "mitspieler") {
+            return h("div", { class: "seite" }, kopf(`${ti.gastgeberName}s Tisch`, null), h("section", { class: "gruppe", "aria-label": "Abend beendet" }, h("h2", {}, "Abend beendet"), h("p", { class: "leise", style: "margin: 0" }, "Alle Spiele bleiben gespeichert."), beendetKnoepfe(app, ti)));
+        }
         return h("div", { class: "seite" }, kopf(`${ti.gastgeberName}s Tisch`, c.verbunden ? "Gleich geht es weiter" : "Verbindung wird aufgebaut …"), c.hinweis ? h("p", { class: "hinweis info", role: "status", style: "margin: 0", "data-tisch-hinweis": "" }, c.hinweis) : null, c.meldung ? h("p", { class: "hinweis fehler", role: "alert", style: "margin: 0" }, c.meldung) : null, h("p", { class: "leise", style: "margin: 0" }, c.verbunden ? `Du musst nichts tun. ${ti.gastgeberName} startet das nächste Spiel.` : ti.raum ? "Du kommst gleich über das Internet von selbst zurück." : "Bitte den Gastgeber um eine neue Einladung."), h("a", { class: "knopf", href: "#/" }, "Zur Startseite"));
     }
     if (!t || !c || !s || !ti) {
@@ -79,23 +89,54 @@ export function spieltisch(app) {
  */
 const SOLO_ANSAGE_MS = 3000;
 const SOLO_GEZEIGT = "dulle.soloAnsage";
-/** `gelegt`: Karten, die beim Erscheinen schon lagen; kommt eine neue dazu, schließt die Ansage (sie soll den Stich nicht verdecken). */
 let soloAnsageSeit = null;
 const gelegteKarten = (s) => s.stiche.length * 4 + s.stich.length;
+function nochOffen(o, s) {
+    if (o.selbst)
+        return gelegteKarten(s) === o.gelegt || (s.amZug !== s.ich && s.hand.length === o.selbst.hand);
+    return Date.now() - o.seit < SOLO_ANSAGE_MS && gelegteKarten(s) <= o.gelegt;
+}
 /** Antippen der Solo-Spielart in der Kopfzeile zeigt die Ansage samt Trumpfregel noch einmal (Spec 023 C). */
-let soloAnsageGelegt = 0;
-function soloAnsageErneut(app) {
+function soloAnsageErneut(app, s) {
     if (!soloAnsageSeit)
         return;
-    soloAnsageSeit = { ...soloAnsageSeit, seit: Date.now(), gelegt: soloAnsageGelegt };
-    setTimeout(() => app.zeichne(), SOLO_ANSAGE_MS + 50);
+    // Zweiter Tipp auf die Spielart schließt wieder (Hin und Her, Erstnutzer 037).
+    if (nochOffen(soloAnsageSeit, s) && soloAnsageSeit.seit > 0) {
+        soloAnsageSeit = { schluessel: soloAnsageSeit.schluessel, seit: 0, gelegt: soloAnsageSeit.gelegt };
+        app.zeichne();
+        return;
+    }
+    soloAnsageSeit = { ...soloAnsageSeit, seit: Date.now(), gelegt: gelegteKarten(s), selbst: { hand: s.hand.length } };
     app.zeichne();
+}
+/** Spec 037: Ohne Solo zeigt das Antippen der Spielart die Trumpfreihe des Normalspiels. */
+let reiheSeit = null;
+function reiheZeigen(app, s, ti) {
+    const schluessel = `${ti.tischId}:${s.spielNr}`;
+    if (reiheSeit?.schluessel === schluessel && nochOffen(reiheSeit, s)) {
+        reiheSeit = null;
+        app.zeichne();
+        return;
+    }
+    reiheSeit = { schluessel: `${ti.tischId}:${s.spielNr}`, seit: Date.now(), gelegt: gelegteKarten(s), selbst: { hand: s.hand.length } };
+    app.zeichne();
+}
+/** Spec 037: Trumpfreihe als kleine Karten, in beschrifteten Gruppen von hoch nach niedrig. */
+function trumpfReiheKnoten(art, s, ti, satz) {
+    const reihe = trumpfReihe(art, mitNeunen(ti.profil), satz, s.schweinchen !== null);
+    const hinweis = dulleHinweis(reihe, zweiteDulle(ti.profil));
+    return h("div", { class: "trumpf-reihe", "data-trumpf-reihe": "" }, reihe.length === 0 ? null : h("div", { class: "trumpf-gruppen" }, reihe.map((g) => h("div", { class: "trumpf-gruppe", "data-gruppe": g.titel }, h("span", { class: "trumpf-titel" }, g.titel), h("div", { class: "trumpf-karten" }, g.karten.map((k) => karte(`${k}-a`, { groesse: "klein", satz })))))), hinweis ? h("span", { class: "trumpf-hinweis" }, hinweis) : null);
 }
 function soloAnsageBlock(app, s, ti, satz, name) {
     const solo = soloImSpiel(s);
+    if (!solo && s.phase === "spiel" && reiheSeit?.schluessel === `${ti.tischId}:${s.spielNr}` && nochOffen(reiheSeit, s)) {
+        return h("div", {
+            class: "solo-ansage normal", role: "status", "data-solo-ansage": "",
+            onclick: () => { reiheSeit = null; app.zeichne(); },
+        }, h("strong", {}, spielartText(s, name, satz)), h("span", {}, "Trumpf, von hoch nach niedrig:"), trumpfReiheKnoten("normal", s, ti, satz));
+    }
     if (!solo || s.phase !== "spiel")
         return null;
-    soloAnsageGelegt = gelegteKarten(s);
     const schluessel = `${ti.tischId}:${s.spielNr}`;
     let gezeigt = null;
     try {
@@ -113,16 +154,16 @@ function soloAnsageBlock(app, s, ti, satz, name) {
         catch { /* egal */ }
         setTimeout(() => app.zeichne(), SOLO_ANSAGE_MS + 50);
     }
-    if (Date.now() - soloAnsageSeit.seit >= SOLO_ANSAGE_MS)
-        return null;
-    if (gelegteKarten(s) > soloAnsageSeit.gelegt)
+    if (!nochOffen(soloAnsageSeit, s))
         return null;
     const a = soloAnsage(solo, s.ich, name, satz);
     return h("div", {
         class: "solo-ansage", role: "status", "data-solo-ansage": "",
         onclick: () => { if (soloAnsageSeit)
-            soloAnsageSeit.seit = 0; app.zeichne(); },
-    }, h("strong", {}, a.titel), h("span", {}, a.trumpf));
+            soloAnsageSeit = { schluessel: soloAnsageSeit.schluessel, seit: 0, gelegt: soloAnsageSeit.gelegt }; app.zeichne(); },
+    }, h("strong", {}, a.titel), h("span", {}, a.trumpf), 
+    // Spec 043: Im Hochzeit-Solo „ohne“ entfällt das Schweinchen – wer davon wusste, liest es hier.
+    solo.art === "hochzeit" && s.schweinchenWeg != null ? h("span", { "data-schweinchen-weg": "" }, "Das Schweinchen gilt nicht mehr.") : null, trumpfReiheKnoten(solo.art, s, ti, satz));
 }
 /** Hinweise (z. B. „Neu gemischt“) verschwinden nach 5 s von selbst, damit sie keine spätere Frage verdecken. */
 const HINWEIS_MS = 5000;
@@ -142,8 +183,9 @@ function hinweisSichtbar(app, c) {
 // ---------- Teile ----------
 function kopfzeile(app, c, s, ti, gesamt) {
     const stich = Math.min(s.stiche.length + 1, gesamt);
-    // Der eigene Platz heißt in der Kopfzeile „du“ (wie im Parteischild „Du spielst Solo“).
+    // Der eigene Platz heißt in der Kopfzeile „du“ (wie „Damen-Solo (du)“).
     const name = (p) => p === s.ich ? "du" : ti.plaetze[p - 1]?.name ?? "";
+    const nameOhneDu = (p) => ti.plaetze[p - 1]?.name ?? `Platz ${p}`;
     // Spec 023 B: Ein Solo steht hervorgehoben in der Kopfzeile, und das Parteischild sagt es statt Re/Kontra.
     const solo = soloImSpiel(s);
     // Gastgeber: Wer weg ist, wird von hier zurückgeholt (Stufe 3) oder bekommt einen Ersatz.
@@ -154,10 +196,19 @@ function kopfzeile(app, c, s, ti, gesamt) {
     solo && s.phase !== "spiel" ? h("strong", { class: "spielart-solo", "data-spielart-solo": "" }, spielartText(s, name, kartensatz()))
         : solo ? h("button", {
             type: "button", class: "spielart-solo", "data-spielart-solo": "", title: trumpfText(solo.art, kartensatz()),
-            "aria-label": `${spielartText(s, name, kartensatz())}, Trumpfregel zeigen`, onclick: () => soloAnsageErneut(app),
-        }, spielartText(s, name, kartensatz())) : spielartText(s, name, kartensatz()), s.phase === "spiel" ? ` · Stich ${stich} von ${gesamt}` : ""), h("span", { class: "dehnen" }), holen ? h("a", { class: "tisch-knopf hervor", href: `#/runde/${ti.rundeId}/am-handy`, "data-fokus": "zurueckholen" }, ti.ersatzFuer === holen.platz ? "Ersatz einladen" : `${holen.name} zurückholen`) : null, solo ? h("span", { class: "partei-marke solo", "data-partei-solo": "" }, soloParteiText(solo, s.ich, name))
+            "aria-label": `${spielartText(s, name, kartensatz())}, Trumpf zeigen`, onclick: () => soloAnsageErneut(app, s),
+        }, spielartText(s, name, kartensatz()))
+            // Spec 037: auch ohne Solo zeigt die Spielart beim Antippen die Trumpfreihe.
+            : s.phase === "spiel" ? h("button", {
+                type: "button", class: "spielart-normal", "data-spielart": "",
+                "aria-label": `${spielartText(s, name, kartensatz())}, Trumpf zeigen`, onclick: () => reiheZeigen(app, s, ti),
+            }, spielartText(s, name, kartensatz())) : spielartText(s, name, kartensatz()), s.phase === "spiel" ? ` · Stich ${stich} von ${gesamt}` : ""), h("span", { class: "dehnen" }), holen ? h("a", { class: "tisch-knopf hervor", href: `#/runde/${ti.rundeId}/am-handy`, "data-fokus": "zurueckholen" }, ti.ersatzFuer === holen.platz ? "Ersatz einladen" : `${holen.name} zurückholen`) : null, 
+    // Spec 036 B: Wer mit wem spielt, ausgeschrieben – die Namen ohne „du“.
+    // Nachtrag 036: Der Hochzeiter einer stillen Hochzeit weiß, dass er allein spielt (die anderen sehen ein Normalspiel).
+    solo || (s.spieltyp === "stilleHochzeit" && s.phase !== "vorbehalt" && s.phase !== "vorbehaltArt")
+        ? h("span", { class: "partei-marke solo", "data-partei-solo": "" }, soloParteiText(solo ?? { solist: s.ich }, s.ich, nameOhneDu))
         : s.eigenePartei && s.phase !== "vorbehalt" && s.phase !== "vorbehaltArt"
-            ? h("span", { class: `partei-marke ${s.eigenePartei}` }, `Du spielst ${s.eigenePartei === "re" ? "Re" : "Kontra"}`) : null, 
+            ? h("span", { class: `partei-marke ${s.eigenePartei}`, "data-partei": "" }, parteiText(s, nameOhneDu)) : null, 
     // Spec 017 H: Vollbild, solange die Browserleisten Platz nehmen (Handy im Browser, nicht als App).
     vollbildSinnvoll(app.alsApp) && !istVollbild() ? h("button", { class: "tisch-knopf", "data-fokus": "vollbild", onclick: () => vollbildAn() }, "Vollbild") : null, ti.sitzungId ? h("button", { class: "tisch-knopf", "data-fokus": "stand", onclick: () => app.zeigeBlatt(standBlatt(app, ti)) }, "Stand") : null, h("button", { class: "tisch-knopf", "data-fokus": "menue", onclick: () => app.zeigeBlatt(menue(app, c, ti)) }, "Menü"));
 }
@@ -165,15 +216,31 @@ function gegner(s, ti, p, wo, name) {
     const stiche = s.stiche.filter((st) => st.gewinner === p).length;
     const ansagen = s.ansagen.filter((a) => a.platz === p);
     const hoechste = ansagen.at(-1);
-    const partei = s.bekanntePartei[p];
+    const partei = parteiVon(s, p);
     const vb = s.vorbehalte[p];
     const sitz = ti.plaetze[p - 1];
     const warnung = sitz?.ki === "fuer" ? "KI spielt" : ti.ersatzFuer === p ? "Ersatz gesucht"
         : sitz?.zustand === "weg" ? (sitz.zurueckgeholt ? "wird zurückgeholt" : kommtSelbst(ti, sitz) ? "kommt über das Internet zurück …" : ["Verbindung weg", h("span", { class: "trenner" }, " · "), h("span", { class: "zaehler" }, seit(sitz.wegSeit))])
             : sitz?.zustand === "wackelt" ? "Verbindung wackelt" : null;
-    const solist = soloImSpiel(s)?.solist === p;
-    return h("div", { class: `gegner ${wo}${s.amZug === p && s.phase !== "ende" ? " am-zug" : ""}`, "data-gegner": p }, h("div", { class: "gegner-name" }, name(p)), h("div", { class: "gegner-info" }, `${s.kartenzahl[p]} Karten${stiche ? ` · ${stiche} ${stiche === 1 ? "Stich" : "Stiche"}` : ""}`), warnung ? h("div", { class: sitz?.ki === "fuer" ? "gegner-ki" : "gegner-warnung", "data-warnung": sitz?.ki === "fuer" ? "ki" : sitz?.zustand ?? "" }, warnung) : null, (s.phase === "vorbehalt" || s.phase === "vorbehaltArt") && vb ? h("div", { class: "gegner-info" }, vb.art === "gesund" ? "gesund" : "Vorbehalt") : null, solist ? h("div", { class: "solo-schild", "data-solo-schild": "" }, "Solo") : null, hoechste ? h("div", { class: `gegner-marke ${hoechste.partei}` }, hoechste.stufe === "ansage" ? `${hoechste.partei === "re" ? "Re" : "Kontra"} angesagt` : STUFE_TEXT[hoechste.stufe])
-        : partei && !solist ? h("div", { class: `gegner-marke ${partei}` }, partei === "re" ? "Re" : "Kontra") : null);
+    const solo = soloImSpiel(s);
+    const solist = solo?.solist === p;
+    const seite = seiteVon(s, p);
+    const ansageText = hoechste ? (hoechste.stufe === "ansage" ? `${hoechste.partei === "re" ? "Re" : "Kontra"} angesagt` : STUFE_TEXT[hoechste.stufe]) : null;
+    // Spec 041: Das Bild steht neben dem ganzen Block (Name und Kartenzahl), nicht in der Namenszeile – so wird kein Platz höher
+    // und Spec 032 (nichts verdeckt die Karten) bleibt auch auf kleinen Handys erhalten (UI 041).
+    const bild = avatar(sitz?.spielerId, "klein");
+    return h("div", { class: `gegner ${wo}${s.amZug === p && s.phase !== "ende" ? " am-zug" : ""}${bild ? " mit-avatar" : ""}`, "data-gegner": p }, bild, 
+    // Spec 039: KI-Platz mit Stärke („KI 2 · Stark“).
+    h("div", { class: "gegner-name" }, name(p), sitz?.ki === "platz" && sitz.staerke ? h("span", { class: "gegner-staerke", "data-staerke": sitz.staerke }, ` · ${STAERKE_NAME[sitz.staerke]}`) : null), h("div", { class: "gegner-info" }, `${s.kartenzahl[p]} ${s.kartenzahl[p] === 1 ? "Karte" : "Karten"}${stiche ? ` · ${stiche} ${stiche === 1 ? "Stich" : "Stiche"}` : ""}`, 
+    // Spec 043: Wer das Schweinchen hat, sobald man es weiß (offen gemeldet oder erster Fuchs gefallen).
+    s.schweinchen === p && s.phase !== "vorbehalt" && s.phase !== "vorbehaltArt" ? h("span", { "data-schweinchen": "" }, " · Schweinchen") : null), warnung ? h("div", { class: sitz?.ki === "fuer" ? "gegner-ki" : "gegner-warnung", "data-warnung": sitz?.ki === "fuer" ? "ki" : sitz?.zustand ?? "" }, warnung) : null, (s.phase === "vorbehalt" || s.phase === "vorbehaltArt") && vb ? h("div", { class: "gegner-info" }, vb.art === "gesund" ? "gesund" : "Vorbehalt") : null, 
+    // Spec 036 A: Am Solisten sagt das Solo-Schild die Seite mit (× wie bei „gegen dich“).
+    solist ? h("div", { class: `solo-schild${seite === "gegen" ? " gegen" : ""}`, "data-solo-schild": "" }, seite === "gegen" ? "Solo · gegen dich" : "Solo") : null, 
+    // Spec 036 A: „mit dir“ / „gegen dich“, sobald beide Parteien bekannt sind; im Normalspiel mit Re/Kontra (ohne Ansage).
+    seite && !solist ? h("div", { class: `seite-marke ${seite}`, "data-seite": seite }, seite === "mit" ? "mit dir" : "gegen dich", !hoechste && partei && !solo ? ` · ${partei === "re" ? "Re" : "Kontra"}` : "") : null, 
+    // Die Ansage steht in einer eigenen Zeile darunter (sonst läuft das Schild am Platz rechts über den Rand).
+    hoechste ? h("div", { class: `gegner-marke ${hoechste.partei}` }, ansageText)
+        : partei && !solist && !seite ? h("div", { class: `gegner-marke ${partei}` }, partei === "re" ? "Re" : "Kontra") : null);
 }
 function mitte(app, s, ti, satz, lage, name) {
     let karten = s.stich;
@@ -223,10 +290,15 @@ function status(s, ti, satz, name) {
     // Spec 024 A: Ansagen kommen bei der Hochzeit erst nach der Klärung – sagen, warum der Knopf fehlt.
     if (ansageWartetAufKlaerung(s))
         zusatz = [zusatz, "Ansagen erst, wenn der Partner feststeht"].filter(Boolean).join(" · ");
-    const meine = s.stiche.filter((st) => st.gewinner === s.ich).length;
+    // Spec 029: Augen der eigenen Stiche nur, wenn das Regelprofil es erlaubt (TSR 5.3.8: im Turnier verboten); sonst nur die Zahl.
+    const eigene = eigeneStiche(s, augenEigeneStiche(ti.profil));
     // Fehlt der, der am Zug ist, steht das Spiel (Spec 012).
     const fehlt = !ichDran && ti.plaetze[s.amZug - 1]?.zustand === "weg";
-    return h("div", { class: "tisch-status" }, h("div", { class: ichDran ? "dran" : "" }, ichDran ? "Du bist dran" : fehlt ? `Warten auf ${name(s.amZug)}` : `${name(s.amZug)} ist dran`), h("div", { class: "leise-hell" }, [zusatz, meine ? `${meine} ${meine === 1 ? "eigener Stich" : "eigene Stiche"}` : ""].filter(Boolean).join(" · ")));
+    return h("div", { class: "tisch-status" }, h("div", { class: ichDran ? "dran" : "" }, ichDran ? "Du bist dran" : fehlt ? `Warten auf ${name(s.amZug)}` : `${name(s.amZug)} ist dran`), zusatz ? h("div", { class: "leise-hell" }, zusatz) : null, eigene.stiche > 0 ? h("div", { class: "leise-hell", "data-eigene-stiche": "" }, eigeneSticheText(eigene)) : null);
+}
+/** Spec 029: „Deine Stiche: 3 · 47 Augen“, ohne Erlaubnis im Regelprofil nur „Deine Stiche: 3“. */
+function eigeneSticheText(e) {
+    return e.augen === null ? `Deine Stiche: ${e.stiche}` : `Deine Stiche: ${e.stiche} · ${e.augen} Augen`;
 }
 function ansageText(st, s) {
     return st === "ansage" ? `${s.eigenePartei === "re" ? "Re" : "Kontra"} ansagen` : STUFE_TEXT[st];
@@ -261,7 +333,7 @@ function hand(app, c, s) {
         }
         const spielbar = ichDran && s.erlaubteKarten.includes(id);
         // Blass nur, was man gerade nicht legen darf. Beim Vorbehalt und wenn andere dran sind, bleibt die Hand gut lesbar.
-        return karte(id, { spielbar, gedaempft: ichDran && !spielbar, inaktiv: !spielbar, ...(spielbar ? { onclick: () => c.aktion({ typ: "karte", karte: id }) } : { onclick: () => undefined }) });
+        return karte(id, { spielbar, gedaempft: ichDran && !spielbar, inaktiv: !spielbar, ...(spielbar ? { onclick: () => { vollbildZurueck(); c.aktion({ typ: "karte", karte: id }); } } : { onclick: () => undefined }) });
     }));
 }
 // ---------- Dialoge in der Mitte ----------
@@ -311,13 +383,36 @@ function vorbehaltPanel(app, c, s, ti, satz, name) {
         return h("section", { class: "tisch-panel", "aria-label": "Vorbehalte" }, kopfzeile, h("h2", {}, "Hast du einen Vorbehalt?"), h("div", { class: "raster-2" }, h("button", { class: "knopf haupt", "data-fokus": "gesund", onclick: () => c.aktion({ typ: "vorbehalt", art: "gesund" }) }, "Gesund"), h("button", { class: "knopf", "data-fokus": "vorbehalt", disabled: moeglich.length === 0, onclick: () => { vorbehaltSchritt.wahl = true; app.zeichne(); } }, "Vorbehalt")), h("p", { class: "leise erklaerung", style: "margin: 0" }, "Was für ein Vorbehalt, sagst du erst im nächsten Schritt, wie am echten Tisch."));
     }
     const waehltSelbst = hochzeitKlaerung(ti.profil) === null;
-    const solo = moeglich.includes("solo") ? soliErlaubt(ti.profil) : [];
-    const soloName = (a) => (["kreuz", "pik", "herz", "karo"].includes(a) ? farbName(a, satz) : SOLONAME[a]);
-    return h("section", { class: "tisch-panel", "aria-label": "Vorbehalt wählen" }, h("div", { class: "zeile" }, h("h2", { style: "flex-grow: 1" }, "Welcher Vorbehalt?"), zweiteRunde ? null : h("button", { class: "knopf text", "data-fokus": "doch-gesund", onclick: () => c.aktion({ typ: "vorbehalt", art: "gesund" }) }, "Doch gesund")), moeglich.includes("hochzeit") ? h("div", { class: "zeile" }, h("button", { class: "knopf", "data-fokus": "hochzeit", onclick: () => c.aktion({ typ: "vorbehalt", art: "hochzeit", ...(waehltSelbst ? { klaerung: vorbehaltSchritt.klaerung } : {}) }) }, "Hochzeit"), waehltSelbst ? h("div", { class: "chips", role: "group", "aria-label": "Partner wird" }, ["fremder", "fehl", "trumpf"].map((k) => h("button", {
+    const erlaubt = moeglich.includes("solo") ? soliErlaubt(ti.profil) : [];
+    // Spec 037: Mit Spaßsoli in Zeilen – erst die ohne Farbe, dann die Farben, dann die reinen Farben, je Farbe untereinander.
+    const viele = erlaubt.length > 8;
+    const FARBEN = ["kreuz", "pik", "herz", "karo"];
+    const REIN = ["kreuzRein", "pikRein", "herzRein", "karoRein"];
+    const solo = viele ? [...erlaubt.filter((a) => !FARBEN.includes(a) && !REIN.includes(a)), ...FARBEN.filter((a) => erlaubt.includes(a)), ...REIN.filter((a) => erlaubt.includes(a))] : erlaubt;
+    const zeilenanfang = (a) => viele && (a === solo.find((x) => FARBEN.includes(x)) || a === solo.find((x) => REIN.includes(x)));
+    const soloName = (a) => soloartName(a, satz);
+    const klaerungText = (k) => k === "fremder" ? "erster Fremder" : k === "fehl" ? "erster Fehl" : "erster Trumpf";
+    // Spec 037: Hochzeit mit Partnerwahl als eigener Schritt (nur mit Spaßsoli, siehe unten).
+    if (viele && vorbehaltSchritt.partnerWahl && moeglich.includes("hochzeit")) {
+        return h("section", { class: "tisch-panel vorbehalt-wahl", "aria-label": "Vorbehalt wählen" }, h("div", { class: "zeile" }, h("div", { class: "vorbehalt-kopf" }, kopfzeile, h("h2", {}, "Hochzeit: Wer wird dein Partner?")), h("button", { class: "knopf text", "data-fokus": "zurueck", onclick: () => { vorbehaltSchritt.partnerWahl = false; app.zeichne(); } }, "Zurück")), h("div", { class: "raster-3", role: "group", "aria-label": "Partner wird" }, ["fremder", "fehl", "trumpf"].map((k) => h("button", {
+            class: "knopf", "data-fokus": `klaerung-${k}`, onclick: () => c.aktion({ typ: "vorbehalt", art: "hochzeit", klaerung: k }),
+        }, klaerungText(k)))));
+    }
+    const hochzeitKnopf = () => h("button", {
+        class: "knopf", "data-fokus": "hochzeit",
+        onclick: () => viele && waehltSelbst ? (vorbehaltSchritt.partnerWahl = true, app.zeichne())
+            : c.aktion({ typ: "vorbehalt", art: "hochzeit", ...(waehltSelbst ? { klaerung: vorbehaltSchritt.klaerung } : {}) }),
+    }, "Hochzeit");
+    const armutKnopf = () => h("button", { class: "knopf", "data-fokus": "armut", onclick: () => c.aktion({ typ: "vorbehalt", art: "armut" }) }, "Armut");
+    // Spec 033: Stand und Überschrift neben „Doch gesund“ – so passt die Abfrage mit Hochzeit quer ohne Scrollen.
+    // Spec 037: Mit Spaßsoli (drei Reihen Soli) stehen Hochzeit und Armut mit in dieser Zeile – fünf Reihen à 44 px passen quer nicht.
+    return h("section", { class: `tisch-panel vorbehalt-wahl${viele ? " viele-soli" : ""}`, "aria-label": "Vorbehalt wählen" }, h("div", { class: "zeile" }, h("div", { class: "vorbehalt-kopf" }, kopfzeile, h("h2", {}, "Welcher Vorbehalt?")), viele && moeglich.includes("hochzeit") ? hochzeitKnopf() : null, viele && moeglich.includes("armut") ? armutKnopf() : null, zweiteRunde ? null : h("button", { class: "knopf text", "data-fokus": "doch-gesund", onclick: () => c.aktion({ typ: "vorbehalt", art: "gesund" }) }, "Doch gesund")), !viele && moeglich.includes("hochzeit") ? h("div", { class: "zeile" }, hochzeitKnopf(), waehltSelbst ? h("div", { class: "chips", role: "group", "aria-label": "Partner wird" }, ["fremder", "fehl", "trumpf"].map((k) => h("button", {
         class: "wahl", "aria-pressed": String(vorbehaltSchritt.klaerung === k), onclick: () => { vorbehaltSchritt.klaerung = k; app.zeichne(); },
-    }, k === "fremder" ? "erster Fremder" : k === "fehl" ? "erster Fehl" : "erster Trumpf"))) : null) : null, moeglich.includes("armut") ? h("button", { class: "knopf", "data-fokus": "armut", onclick: () => c.aktion({ typ: "vorbehalt", art: "armut" }) }, "Armut") : null, solo.length ? h("div", { class: "solo-raster", role: "group", "aria-label": "Solo" }, solo.map((a) => h("button", {
-        class: "knopf", "data-fokus": `solo-${a}`, onclick: () => c.aktion({ typ: "vorbehalt", art: "solo", soloart: a }),
-    }, soloName(a)))) : null, h("p", { class: "leise erklaerung", style: "margin: 0" }, "Die anderen sehen nur „Vorbehalt“. Wer spielt, entscheidet die Rangfolge: Solo vor Armut vor Hochzeit."));
+    }, klaerungText(k)))) : null) : null, !viele && moeglich.includes("armut") ? armutKnopf() : null, solo.length ? h("div", { class: `solo-raster${viele ? " viele" : ""}`, role: "group", "aria-label": "Solo" }, solo.map((a) => h("button", {
+        class: "knopf", "data-fokus": `solo-${a}`, "data-zeilenanfang": zeilenanfang(a) ? "" : null, onclick: () => c.aktion({ typ: "vorbehalt", art: "solo", soloart: a }),
+        // Spec 037: Mit Spaßsoli steht der Trumpf klein darunter, damit „Kreuz“ und „Reines Kreuz“ vor dem Tipp unterscheidbar sind.
+        "aria-label": viele ? `${soloName(a)} (${trumpfKurz(a, satz)})` : null,
+    }, viele ? [h("span", {}, soloName(a)), h("span", { class: "solo-unter", "aria-hidden": "true" }, trumpfKurz(a, satz))] : soloName(a)))) : null, h("p", { class: "leise erklaerung", style: "margin: 0" }, "Die anderen sehen nur „Vorbehalt“. Wer spielt, entscheidet die Rangfolge: Solo vor Armut vor Hochzeit."));
 }
 /** Spec 016: Ein Spiel von Hand eintragen. Der Gastgeber wartet mit dem Austeilen, bis es eingetragen oder abgebrochen ist. */
 function eintragStarten(app, c, ti) {
@@ -333,6 +428,20 @@ function schreiberWeiterPanel(app, ti) {
         class: "knopf haupt", "data-fokus": "zum-spielblock",
         onclick: async () => { const sid = ti.sitzungId; await schliesseTisch(app); app.geheZu(sid ? `/abend/${sid}` : "/"); },
     }, "Spielblock ansehen"));
+}
+const TISCH_INSTALL = "dulle.installTischHinweis";
+/**
+ * Spec 042: Am iPhone im Browser (Safari erlaubt kein Vollbild) einmal je Abend zwischen zwei Spielen: „Mehr Platz: als App
+ * installieren“. Nie während eines Stichs; im ersten Spielende des Abends, bis das nächste Spiel beginnt.
+ */
+function mehrPlatzHinweis(app, s, ti) {
+    if (app.alsApp || geraet() !== "iphone")
+        return null;
+    const abend = ti.sitzungId ?? ti.tischId;
+    if (!tischHinweisZeigen(leseLokal(TISCH_INSTALL), abend, s.spielNr))
+        return null;
+    schreibeLokal(TISCH_INSTALL, { abend, spielNr: s.spielNr });
+    return h("button", { class: "knopf text", "data-fokus": "mehr-platz", "data-mehr-platz": "", "aria-haspopup": "dialog", onclick: () => app.zeigeBlatt(installBlatt(app, { amTisch: true })) }, "Mehr Platz: als App installieren");
 }
 function endePanel(app, s, ti, name) {
     const d = s.ergebnis;
@@ -362,7 +471,7 @@ function endePanel(app, s, ti, name) {
     return h("section", { class: "tisch-panel ende", "aria-label": "Spielende" }, h("div", { class: "zeile" }, h("h2", { style: "flex-grow: 1" }, titel), h("strong", {}, `${d.wert} ${d.wert === 1 ? "Punkt" : "Punkte"}`)), h("p", { class: "leise", style: "margin: 0", "data-aufschluesselung": "" }, [`Re ${d.augenRe} Augen`, aufschluss, praemie].filter(Boolean).join(" · ")), h("div", { class: "verteilung" }, ids.map((id) => h("div", {}, h("span", { class: "name" }, id === meineId ? "du" : nameVon(id)), h("span", { class: "wert", "data-ergebnis": nameVon(id) }, punkteText((d.punkte[id] ?? 0) + (d.praemie?.[id] ?? 0), true)), ti.stand ? h("span", { class: "gesamt", "data-gesamt": nameVon(id) }, `gesamt ${punkteText(ti.stand.summen[id] ?? 0, true)}`) : null))), traegtEin ? h("p", { style: "margin: 0", role: "status", "data-eintrag": "" }, traegtEin) : null, 
     // Der Gastgeber muss nicht ewig warten, z. B. wenn jemand die Eingabe verlassen hat.
     gastgeber
-        ? h("button", { class: "knopf haupt", "data-fokus": "naechstes", disabled: ti.eintragVon !== null, onclick: () => void gastgeber.naechstesSpiel() }, "Nächstes Spiel")
+        ? h("button", { class: "knopf haupt", "data-fokus": "naechstes", disabled: ti.eintragVon !== null, onclick: () => { vollbildZurueck(); void gastgeber.naechstesSpiel(); } }, "Nächstes Spiel")
         : h("p", { class: "leise", style: "margin: 0" }, `${ti.gastgeberName} startet das nächste Spiel.`), 
     // Spec 016: statt eines Live-Spiels (oder nachträglich) ein Spiel mit echten Karten eintragen.
     // Quer ist wenig Höhe: die beiden Nebenaktionen in einer Zeile.
@@ -370,7 +479,7 @@ function endePanel(app, s, ti, name) {
     // Der Gastgeber muss nicht ewig warten, z. B. wenn jemand die Eingabe verlassen hat.
     gastgeber && ti.eintragVon !== null && ti.eintragVon !== ti.ich
         ? h("button", { class: "knopf", "data-fokus": "trotzdem", onclick: () => gastgeber.eintragFreigeben() }, "Nicht warten, weiter spielen") : null, c && ti.eintragenMoeglich && ti.eintragVon === null
-        ? h("button", { class: "knopf", "data-fokus": "eintragen", onclick: () => eintragStarten(app, c, ti) }, "Spiel eintragen") : null, ti.sitzungId ? h("a", { class: "knopf text", href: `#/abend/${ti.sitzungId}` }, "Spielblock ansehen") : null, 
+        ? h("button", { class: "knopf", "data-fokus": "eintragen", onclick: () => eintragStarten(app, c, ti) }, "Spiel eintragen") : null, ti.sitzungId ? h("a", { class: "knopf text", href: `#/abend/${ti.sitzungId}` }, "Spielblock ansehen") : null, mehrPlatzHinweis(app, s, ti), 
     // Spec 017: Der natürliche Moment zum Aufhören. Mit Rückfrage, weil es alle betrifft.
     gastgeber && ti.sitzungId ? h("button", { class: "knopf text", "data-fokus": "ende-beenden", onclick: () => { if (nurKi(ti))
             void abendBeenden(app, true);
@@ -412,11 +521,15 @@ function wechselPanel(c, ti, ich, name) {
     return h("section", { class: "tisch-panel klein", "aria-label": "Neues Gerät", "data-wechsel": "anfrage" }, h("h2", {}, `${wer} auf neuem Gerät?`), h("p", { class: "leise", style: "margin: 0" }, `${wer}s Verbindung ist weg. Ein neues Gerät möchte als ${wer} weiterspielen. Bestätige nur, wenn ${wer} es wirklich in der Hand hat. Das bisherige Gerät verliert dann den Platz.`), h("div", { class: "raster-2" }, h("button", { class: "knopf haupt", "data-fokus": "wechsel-ja", onclick: () => c.bestaetige(w.platz) }, `Ja, das ist ${wer}`), h("button", { class: "knopf", "data-fokus": "wechsel-nein", onclick: () => c.lehneAb(w.platz) }, "Ablehnen")));
 }
 function beendetPanel(app, ti, unterbrochen) {
+    return h("section", { class: "tisch-panel", "aria-label": "Abend beendet" }, h("h2", {}, "Abend beendet"), h("p", { class: "leise", style: "margin: 0" }, unterbrochen ? "Alle abgeschlossenen Spiele bleiben gespeichert. Das unterbrochene Spiel zählt nicht." : "Alle Spiele bleiben gespeichert."), beendetKnoepfe(app, ti));
+}
+/** „Zur Abrechnung“ (Gastgeber) oder „Spielblock ansehen“ und „Zur Startseite“ (Gäste), mit und ohne Sicht (Spec 035). */
+function beendetKnoepfe(app, ti) {
     const gastgeber = tisch()?.rolle === "gastgeber";
-    return h("section", { class: "tisch-panel", "aria-label": "Abend beendet" }, h("h2", {}, "Abend beendet"), h("p", { class: "leise", style: "margin: 0" }, unterbrochen ? "Alle abgeschlossenen Spiele bleiben gespeichert. Das unterbrochene Spiel zählt nicht." : "Alle Spiele bleiben gespeichert."), gastgeber && ti.sitzungId
+    return gastgeber && ti.sitzungId
         ? h("button", { class: "knopf haupt", "data-fokus": "zur-abrechnung", onclick: async () => { await schliesseTisch(app); app.geheZu(`/abend/${ti.sitzungId}/abrechnung`); } }, "Zur Abrechnung")
         : [h("button", { class: "knopf haupt", "data-fokus": "tisch-verlassen", onclick: async () => { tisch()?.client?.trennen(); await schliesseTisch(app); app.geheZu(ti.sitzungId ? `/abend/${ti.sitzungId}` : "/"); } }, "Spielblock ansehen"),
-            h("button", { class: "knopf text", "data-fokus": "zur-startseite", onclick: async () => { tisch()?.client?.trennen(); await schliesseTisch(app); app.geheZu("/"); } }, "Zur Startseite")]);
+            h("button", { class: "knopf text", "data-fokus": "zur-startseite", onclick: async () => { tisch()?.client?.trennen(); await schliesseTisch(app); app.geheZu("/"); } }, "Zur Startseite")];
 }
 /** Spec 012, geplant: an wen der Tisch gehen kann (verbunden, Mensch). */
 const uebergabeZiele = (ti) => ti.plaetze.filter((p) => p.platz !== ti.ich && p.zustand === "da" && !p.ki);
@@ -437,7 +550,7 @@ function uebergabeBlatt(app, ti) {
 /** Spec 017: Nur KI an den anderen Plätzen (Gegen die KI üben). */
 const nurKi = (ti) => ti.plaetze.every((p) => p.platz === ti.ich || p.ki);
 /** Spec 017: Rückfrage, weil „Abend beenden“ alle betrifft. */
-function beendenBlatt(app, laeuft) {
+export function beendenBlatt(app, laeuft) {
     return h("div", { class: "gruppe" }, h("h2", {}, "Abend für alle beenden?"), h("p", { class: "leise", style: "margin: 0" }, laeuft
         ? "Das laufende Spiel zählt nicht. Alle anderen Spiele bleiben gespeichert, danach kommt die Abrechnung."
         : "Alle Spiele bleiben gespeichert, danach kommt die Abrechnung."), h("button", { class: "knopf haupt", "data-fokus": "beenden-ja", onclick: async () => { app.zeigeBlatt(null); await abendBeenden(app); } }, "Beenden"), h("button", { class: "knopf text", onclick: () => app.zeigeBlatt(null) }, "Abbrechen"));
@@ -526,6 +639,11 @@ function menue(app, c, ti) {
     gastgeber && ti.sitzungId ? (ueben
         ? h("button", { class: "knopf", "data-fokus": "ueben-beenden", onclick: async () => { app.zeigeBlatt(null); await abendBeenden(app, true); } }, "Üben beenden")
         : h("button", { class: "knopf", "data-fokus": "abend-beenden", onclick: () => app.zeigeBlatt(beendenBlatt(app, laeuft)) }, "Abend beenden …")) : null, 
+    // Spec 039: Beim Üben die Stärke ändern (ab dem nächsten Spiel).
+    gastgeber && ueben && t?.gastgeber ? h("button", {
+        class: "knopf", "data-fokus": "staerke-aendern", "aria-haspopup": "dialog",
+        onclick: () => app.zeigeBlatt(staerkeAendernBlatt(app, t.gastgeber)),
+    }, "Stärke ändern") : null, 
     // Spec 016: Eintragen geht zwischen zwei Spielen; mitten im Spiel steht, wann es geht.
     nurMenschen(ti) && ti.sitzungId ? h("button", {
         class: "knopf", "data-fokus": "menue-eintragen", disabled: !ti.eintragenMoeglich || (ti.eintragVon !== null && ti.eintragVon !== ti.ich),
@@ -534,7 +652,9 @@ function menue(app, c, ti) {
         class: "knopf", "data-fokus": "echte-karten",
         onclick: async () => { app.zeigeBlatt(null); const f = await mitEchtenKartenWeiter(app); if (f)
             app.melde(f); },
-    }, "Mit echten Karten weiter") : null, h("a", { class: "knopf", href: "#/einstellungen", onclick: () => app.zeigeBlatt(null) }, "Kartensatz ändern"), ti.ich && !ueben ? h("button", { class: "knopf", "data-fokus": "name-aendern", onclick: () => app.zeigeBlatt(nameBlatt(app, c, meinName)) }, "Name ändern") : null, gastgeber && !ueben ? h("a", { class: "knopf", href: `#/runde/${ti.rundeId}/am-handy`, onclick: () => app.zeigeBlatt(null) }, "Mitspieler neu einladen") : null, 
+    }, "Mit echten Karten weiter") : null, h("a", { class: "knopf", href: "#/einstellungen", onclick: () => app.zeigeBlatt(null) }, "Kartensatz ändern"), 
+    // Spec 038: Die Regeln des Abends zum Lesen – auch für einen Ersatzspieler, der erst mitten im Abend dazukommt.
+    h("button", { class: "knopf", "data-fokus": "menue-regeln", onclick: () => app.zeigeBlatt(regelnAnsehenBlatt(app, ti.profil)) }, "Regeln ansehen"), ti.ich && !ueben ? h("button", { class: "knopf", "data-fokus": "name-aendern", onclick: () => app.zeigeBlatt(nameBlatt(app, c, meinName)) }, "Name ändern") : null, gastgeber && !ueben ? h("a", { class: "knopf", href: `#/runde/${ti.rundeId}/am-handy`, onclick: () => app.zeigeBlatt(null) }, "Mitspieler neu einladen") : null, 
     // Spec 012, geplant: zwischen zwei Spielen an ein verbundenes Gerät übergeben.
     gastgeber && (!t?.gastgeber?.spiel || t.gastgeber.spiel.phase === "ende") && uebergabeZiele(ti).length > 0
         ? h("button", { class: "knopf", "data-fokus": "uebergeben", onclick: () => app.zeigeBlatt(uebergabeBlatt(app, ti)) }, "Tisch übergeben …") : null, 

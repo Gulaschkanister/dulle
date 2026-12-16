@@ -2,7 +2,8 @@
 // Platz nur dessen Sicht. Verbindungsabbrüche sind ein normaler Zustand. Kein DOM; Kanäle, Speicher und Uhr kommen von
 // außen, damit alles ohne Netz testbar ist.
 import { erzeugeEreignis } from "../kern/erzeugen.js";
-import { projiziere, zusammenfuehrungenAus } from "../kern/projektion.js";
+import { projiziere, staerkeImSpiel, zusammenfuehrungenAus } from "../kern/projektion.js";
+import { istStaerke } from "../kern/ki/staerke.js";
 import { neuerSeed } from "../kern/spiel/karten.js";
 import { istTrumpf } from "../kern/spiel/stich.js";
 import { fuehreAus, neuesSpiel, offenlegen, sichtFuer } from "../kern/spiel/engine.js";
@@ -16,6 +17,7 @@ import { hatSpieler, pruefeAnGastgeber, UNVERSTANDEN } from "./eingang.js";
 import { beantworteFrage } from "./raum.js";
 import { istEintrag, spielAusEintrag } from "../kern/eintrag.js";
 import { platzSchluessel } from "../kern/typen.js";
+import { profilKennung } from "../kern/profile.js";
 export const PLAETZE = [1, 2, 3, 4];
 /** Spec 012: So lange muss ein Platz weg sein, bevor alle gefragt werden (Konzept). */
 export const FRAGE_NACH_MS = 60_000;
@@ -152,7 +154,11 @@ export class Gastgeber {
         this.kanaele.set(platz, hier);
         hier.beiNachricht((n) => void this.nimm(hier, n));
         this.bestaetigt.add(platz);
-        this.kis.set(platz, new KiSpieler(dort, this.o.profil, this.o.kiVerzoegerung, this.o.kiRechner ?? null));
+        this.kis.set(platz, new KiSpieler(dort, this.o.profil, this.o.kiVerzoegerung, this.o.kiRechner ?? null, undefined, {
+            staerke: () => this.staerkeVon(platz),
+            // Spec 039: Nur der Seher bekommt alle Hände – und nur, solange kein anderer Mensch am Tisch ist (bei jedem Zug geprüft).
+            haende: () => (this.staerkeVon(platz) === "seher" && this.seherErlaubt() && this.z.spiel ? this.z.spiel.haende.map((h) => [...h]) : null),
+        }));
         this.sende(platz, { t: "tisch", tisch: this.tischInfo(platz) });
         this.sendeSicht(platz);
     }
@@ -165,13 +171,44 @@ export class Gastgeber {
         this.bestaetigt.delete(platz);
         ki.beende();
     }
+    /** Spec 039: Stärke, mit der die KI auf diesem Platz gerade spielt. Stellvertretung immer „normal“. */
+    staerkeVon(platz) {
+        const sitz = this.z.plaetze[platz - 1];
+        if (sitz.ki !== "platz")
+            return "normal";
+        const st = istStaerke(sitz.staerke) ? sitz.staerke : "normal";
+        // Gespeicherter Zustand (z. B. verändert) zählt nie allein: Ohne Übungstisch ohne andere Menschen kein Seher.
+        return st === "seher" && !this.seherErlaubt(platz) ? "stark" : st;
+    }
+    /**
+     * Spec 039: Der Seher kennt alle Karten. Er darf nur an einem Übungstisch sitzen, an dem außer dem Gastgeber kein Mensch sitzt
+     * oder eingeladen ist (kein offener Kanal, kein Vorraum, kein Wechsel). `fuer`: Platz, der gerade die KI bekommen soll.
+     */
+    seherErlaubt(fuer) {
+        if (this.o.uebung !== true)
+            return false;
+        for (const s of this.z.plaetze) {
+            if (s.platz === this.z.eigenerPlatz || s.platz === fuer)
+                continue;
+            if (s.ki === "platz")
+                continue;
+            if (s.spielerId !== null || this.kanaele.has(s.platz))
+                return false;
+        }
+        return this.vorraum.size === 0 && !this.wechsel && this.wartend.size === 0 && this.kiEinladungen.size === 0;
+    }
     /** Einen freien Platz vor dem Start mit KI besetzen (bis zu drei, Spec 016; mindestens ein Mensch sitzt: der Gastgeber). */
-    setzeKi(platz) {
+    setzeKi(platz, staerke = "normal") {
         const sitz = this.z.plaetze[platz - 1];
         if (this.z.sitzungId)
             return "Die KI setzt sich nur vor dem ersten Spiel dazu.";
         if (sitz.spielerId !== null)
             return "Dieser Platz ist schon vergeben.";
+        if (!istStaerke(staerke))
+            return "Diese Stärke gibt es nicht.";
+        if (staerke === "seher" && !this.seherErlaubt(platz))
+            return "Den Seher gibt es nur beim Üben allein.";
+        sitz.staerke = staerke;
         this.kanaele.get(platz)?.schliessen();
         this.kanaele.delete(platz);
         sitz.spielerId = `ki-${platz}`;
@@ -189,8 +226,47 @@ export class Gastgeber {
         this.kiAbmelden(platz);
         sitz.spielerId = null;
         sitz.ki = null;
+        sitz.staerke = null;
         void this.merke();
         this.anAlleTisch();
+    }
+    /** Spec 039: Stärke, die auf diesem KI-Platz ab dem nächsten Spiel gilt (für „Stärke ändern“). */
+    naechsteStaerke(platz) {
+        const s = this.sitzung();
+        if (!s)
+            return this.staerkeVon(platz);
+        const laeuft = this.z.spiel && this.z.spiel.phase !== "ende" && this.z.spiel.phase !== "neuGemischt";
+        return staerkeImSpiel(s, platz, laeuft ? this.z.spiel.spielNr + 1 : s.naechsteNr) ?? this.staerkeVon(platz);
+    }
+    /**
+     * Spec 039: Stärke eines KI-Platzes ändern. Vor dem ersten Spiel sofort, sonst ab dem nächsten Spiel (Ereignis
+     * `kiStaerkeGeaendert`; das laufende Spiel spielt die KI in ihrer bisherigen Stärke zu Ende).
+     */
+    setzeStaerke(platz, staerke) {
+        return this.nacheinander(async () => {
+            const sitz = this.z.plaetze[platz - 1];
+            if (sitz.ki !== "platz")
+                return "Auf diesem Platz sitzt keine KI.";
+            if (!istStaerke(staerke))
+                return "Diese Stärke gibt es nicht.";
+            if (staerke === "seher" && !this.seherErlaubt())
+                return "Den Seher gibt es nur beim Üben allein.";
+            const sitzungId = this.z.sitzungId;
+            if (!sitzungId) {
+                sitz.staerke = staerke;
+            }
+            else {
+                const laeuft = this.z.spiel && this.z.spiel.phase !== "ende" && this.z.spiel.phase !== "neuGemischt";
+                const abSpiel = laeuft ? this.z.spiel.spielNr + 1 : this.sitzung()?.naechsteNr ?? 1;
+                if (!await this.erzeuge("kiStaerkeGeaendert", { platz, staerke, abSpiel }, sitzungId))
+                    return "Die Stärke konnte nicht gespeichert werden.";
+                if (!laeuft)
+                    sitz.staerke = staerke;
+            }
+            void this.merke();
+            this.anAlleTisch();
+            return null;
+        });
     }
     /** Wer zurück ist, während die KI für ihn spielt, übernimmt erst nach dem laufenden Stich (Konzept). */
     zurueckZurKi(platz, kanal) {
@@ -221,6 +297,39 @@ export class Gastgeber {
         }
     }
     get zustand() { return this.z; }
+    /** Spec 038: Regeln dieses Tischs (vor dem ersten Spiel änderbar). */
+    get profil() { return this.o.profil; }
+    // ---------- Spec 038: Regeln vor dem ersten Spiel ----------
+    /** Hat der Platz den Regeln zugestimmt? Der Gastgeber und KI-Plätze gelten als einverstanden. */
+    regelnOk(platz) {
+        const sitz = this.z.plaetze[platz - 1];
+        return platz === this.z.eigenerPlatz || !!sitz.ki || (!!sitz.regelnOk && sitz.regelnOk === profilKennung(this.o.profil));
+    }
+    /** Vor dem ersten Spiel: Plätze (mit Spieler), deren Zustimmung fehlt, in Platzreihenfolge. Danach: keine. */
+    fehlendeZustimmung() {
+        if (this.z.sitzungId)
+            return [];
+        return PLAETZE.filter((p) => this.z.plaetze[p - 1].spielerId !== null && !this.regelnOk(p));
+    }
+    /** Der Gastgeber ändert die Regeln vor dem ersten Spiel. Alle Zustimmungen der Gäste fallen damit weg. */
+    aendereProfil(profil) {
+        if (this.z.sitzungId)
+            return "Die Regeln lassen sich nur vor dem ersten Spiel ändern.";
+        if (this.abgegeben)
+            return null;
+        this.o.profil = profil;
+        for (const sitz of this.z.plaetze)
+            sitz.regelnOk = null;
+        // Die KI spielt nach den neuen Regeln.
+        for (const s of this.z.plaetze)
+            if (s.ki && s.platz !== this.z.eigenerPlatz)
+                this.kiAnschliessen(s.platz);
+        void this.merke();
+        this.anAlleTisch();
+        return null;
+    }
+    /** Abgegeben, übergeben oder stillgelegt: Dieser Gastgeber schreibt und merkt nichts mehr. */
+    get stillgelegt() { return this.abgegeben; }
     get spiel() { return this.z.spiel; }
     /** Spec 019 I: Sitzt gerade jemand über den Raum (Link) am Tisch? Dann trennt ein Neubetreten des Raums ihn kurz. */
     ueberRaumVerbunden() {
@@ -233,8 +342,13 @@ export class Gastgeber {
             return;
         const { vonGeraet, geplant } = this.uebernahme;
         // Fehlt die Sitzung auf diesem Gerät (erstes Spiel nie beendet), beginnt der Abend neu.
-        if (this.z.sitzungId && !this.sitzung())
+        if (this.z.sitzungId && !this.sitzung()) {
             this.z.sitzungId = null;
+            // Spec 038: Gespielt wurde schon nach diesen Regeln, deshalb wird nicht noch einmal gefragt.
+            const kennung = profilKennung(this.o.profil);
+            for (const s of this.z.plaetze)
+                s.regelnOk = kennung;
+        }
         // Spec 021 C: Jede Übergabe und Übernahme erhöht die Gastgeber-Nummer; der alte Gastgeber tritt damit ab.
         this.z.nummer = (this.z.nummer ?? 1) + 1;
         if (this.z.sitzungId) {
@@ -400,6 +514,7 @@ export class Gastgeber {
             gastgeberName: name(this.z.plaetze[this.z.eigenerPlatz - 1].spielerId) ?? "",
             gastgeberGeraet: this.o.geraet, gastgeberPlatz: this.z.eigenerPlatz,
             profil: this.o.profil, spieler,
+            regelnOffen: !this.z.sitzungId,
             plaetze: this.z.plaetze.map((s) => {
                 const k = this.kanaele.get(s.platz);
                 if (k && this.raumKanaele.has(k) && s.platz !== this.z.eigenerPlatz)
@@ -409,9 +524,11 @@ export class Gastgeber {
                     zustand: zustand(s), wegSeit: zustand(s) === "weg" ? s.wegSeit ?? null : null,
                     zurueckgeholt: zustand(s) === "weg" && this.kanaele.has(s.platz),
                     ki: s.ki ?? null,
+                    staerke: s.ki ? this.staerkeVon(s.platz) : null,
                     ueberInternet: this.ueberInternet.has(s.platz),
                     schluessel: s.schluessel ?? null,
                     tokenHash: s.tokenHash ?? null,
+                    regelnOk: this.regelnOk(s.platz),
                 };
             }),
             frage: this.z.frage ?? null,
@@ -549,6 +666,8 @@ export class Gastgeber {
             return "Es sitzen noch nicht alle vier.";
         if (this.z.sitzungId && this.z.spiel)
             return null;
+        if (this.fehlendeZustimmung().length > 0)
+            return "Es haben noch nicht alle den Regeln zugestimmt.";
         if (!this.z.sitzungId) {
             const sitzungId = neueUlid();
             const ok = await this.erzeuge("sitzungBegonnen", {
@@ -567,7 +686,7 @@ export class Gastgeber {
     /** Plätze für das Ereignis: Mensch mit spielerId, KI-Platz als `ki` (Schlüssel `ki-<platz>`, typen.ts). */
     platzListe() {
         return this.z.plaetze.map((s) => (s.ki === "platz"
-            ? { platz: s.platz, art: "ki", ki: this.o.kiRechner ? "gut" : "notfall" }
+            ? { platz: s.platz, art: "ki", ki: this.o.kiRechner ? "gut" : "notfall", staerke: this.staerkeVon(s.platz) }
             : { platz: s.platz, art: "mensch", spielerId: s.spielerId }));
     }
     /** Nächstes Spiel (nur der Gastgeber). Vorhand und Nummer kommen aus der Projektion. */
@@ -587,6 +706,8 @@ export class Gastgeber {
             return "An eine KI lässt sich der Tisch nicht übergeben.";
         if (this.z.spiel && this.z.spiel.phase !== "ende")
             return "Übergeben geht nur zwischen zwei Spielen.";
+        // Spec 038: Wer die Regeln gewählt hat, ist mit ihnen einverstanden – auch nachdem er den Tisch abgegeben hat.
+        this.z.plaetze[this.z.eigenerPlatz - 1].regelnOk = profilKennung(this.o.profil);
         this.sende(an, { t: "uebergabe", zustand: structuredClone(this.z) });
         this.abgegeben = true;
         return null;
@@ -609,11 +730,28 @@ export class Gastgeber {
     }
     async teileAus() {
         await this.angefangenesSpielVerwerfen();
+        // Spec 039: Stärke-Wechsel gelten ab dem Spiel, das jetzt beginnt.
+        const vorher = this.sitzung();
+        let gewechselt = false;
+        if (vorher)
+            for (const s of this.z.plaetze) {
+                if (s.ki !== "platz")
+                    continue;
+                const st = staerkeImSpiel(vorher, s.platz, vorher.naechsteNr);
+                if (st && st !== s.staerke) {
+                    s.staerke = st;
+                    gewechselt = true;
+                }
+            }
+        // Die Platzliste der Geräte zeigt die Stärke („KI 2 · Locker“): neu senden, sonst bliebe dort die alte stehen.
+        if (gewechselt)
+            this.anAlleTisch();
         for (let versuch = 0; versuch < 20; versuch++) {
             const sitzung = this.sitzung();
             const plaetze = this.z.plaetze.map((s) => s.spielerId);
             const { spiel, ereignisse } = neuesSpiel(this.o.profil, plaetze, sitzung.naechsteVorhand, this.o.seed?.() ?? neuerSeed(), sitzung.naechsteNr);
-            if (!await this.speichereEngine(ereignisse))
+            // Spec 022 C (Prüfer): „neu gemischt“ wird nicht gemerkt – stürbe die App bis zum nächsten Geben, hinge der Tisch dort fest.
+            if (!await this.speichereEngine(ereignisse, spiel.phase === "neuGemischt" ? undefined : spiel))
                 throw new Error("Das Austeilen konnte nicht gespeichert werden.");
             this.z.spiel = spiel;
             if (spiel.phase !== "neuGemischt")
@@ -733,7 +871,7 @@ export class Gastgeber {
                 this.kiEinladungen.set(offen, frage.platz);
             const nr = this.z.spiel?.spielNr ?? this.sitzung()?.naechsteNr ?? 1;
             if (this.z.sitzungId)
-                await this.erzeuge("kiUebernimmt", { platz: frage.platz, fuer: sitz.spielerId, spielNr: nr, ki: this.o.kiRechner ? "gut" : "notfall" }, this.z.sitzungId);
+                await this.erzeuge("kiUebernimmt", { platz: frage.platz, fuer: sitz.spielerId, spielNr: nr, ki: this.o.kiRechner ? "gut" : "notfall", staerke: "normal" }, this.z.sitzungId);
             this.kiAnschliessen(frage.platz);
         }
         if (wahl === "ersatz")
@@ -871,6 +1009,19 @@ export class Gastgeber {
             return this.trageEin(platz, n);
         if (n.t === "umbenennen")
             return this.benenneUm(platz, n.name);
+        if (n.t === "regelnOk") {
+            // Spec 038: Nur vor dem ersten Spiel, nur für den eigenen Platz (aus dem Kanal) und nur für die aktuellen Regeln.
+            // Eine Zustimmung zu älteren Regeln zählt nicht; der Gast bekommt die aktuelle Tisch-Info und sieht sie neu.
+            if (this.z.sitzungId || sitz.ki || platz === this.z.eigenerPlatz || sitz.spielerId === null)
+                return;
+            if (n.kennung !== profilKennung(this.o.profil))
+                return this.sende(platz, { t: "tisch", tisch: this.tischInfo(platz) });
+            if (sitz.regelnOk === n.kennung)
+                return;
+            sitz.regelnOk = n.kennung;
+            await this.merke();
+            return this.anAlleTisch();
+        }
         // Abgleich erst, wenn der Platz bestätigt ist (Spec 030).
         if (n.t === "ergaenzung")
             return this.ergaenze(platz, n.ereignisse, n.fertig === true);
@@ -942,7 +1093,7 @@ export class Gastgeber {
             if (r.spiel.phase === "ende" || r.spiel.phase === "neuGemischt")
                 neu.push(offenlegen(r.spiel));
             // Spec 021 A: Erst wenn alle Ereignisse gebaut und gespeichert sind, gilt der neue Spielzustand.
-            if (!await this.speichereEngine(neu)) {
+            if (!await this.speichereEngine(neu, r.spiel.phase === "neuGemischt" ? undefined : r.spiel)) {
                 this.sende(platz, { t: "abgelehnt", grund: "Dieser Zug konnte nicht gespeichert werden." });
                 return this.sendeSicht(platz);
             }
@@ -1075,6 +1226,7 @@ export class Gastgeber {
         if (this.z.plaetze.some((s) => s.spielerId === spielerId))
             return kanal.senden({ t: "abgelehnt", grund: "Dieser Spieler sitzt schon am Tisch." });
         sitz.spielerId = spielerId;
+        sitz.regelnOk = null;
         await this.neuesTokenFuer(sitz);
         this.bestaetigt.add(platz);
         this.uebernimmSchluessel(platz);
@@ -1394,7 +1546,7 @@ export class Gastgeber {
      * Spec 021 A: Mehrere Ereignisse ganz oder gar nicht. Scheitert eins (Form, Speicher), ist keins da: Ereignisliste,
      * Nummernfolge und Projektion sind wie vorher, der Aufrufer ändert seinen Zustand nicht.
      */
-    async transaktion(f) {
+    async transaktion(f, danach) {
         if (this.puffer)
             return f();
         const laenge = this.ereignisse.length;
@@ -1411,7 +1563,7 @@ export class Gastgeber {
         this.puffer = null;
         if (ok && neu.length > 0) {
             try {
-                await this.o.speichere(neu);
+                await this.o.speichere(neu, danach && !this.abgegeben ? structuredClone(danach()) : undefined);
             }
             catch {
                 ok = false;
@@ -1424,13 +1576,14 @@ export class Gastgeber {
         }
         return ok;
     }
-    speichereEngine(liste) {
+    /** `spielDanach`: der Spielzustand nach diesen Ereignissen (ein Zug); er wird mit ihnen zusammen gemerkt (Spec 022 C). */
+    speichereEngine(liste, spielDanach) {
         return this.transaktion(async () => {
             for (const e of liste)
                 if (!await this.erzeuge(e.typ, e.daten, this.z.sitzungId))
                     return false;
             return true;
-        });
+        }, spielDanach ? () => ({ ...this.z, spiel: spielDanach }) : undefined);
     }
     // ---------- Senden ----------
     sende(platz, n) {
@@ -1479,5 +1632,22 @@ export class Gastgeber {
         const z = (n) => String(n).padStart(2, "0");
         return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
     }
+}
+/** Spec 012: Zustand für eine ungeplante Übernahme, nachgebaut aus der letzten Tisch-Info dieses Geräts. */
+export function zustandAusTischInfo(tischInfo, ich, eigenesToken) {
+    return {
+        tischId: tischInfo.tischId, eigenerPlatz: ich, sitzungId: tischInfo.sitzungId, spiel: null,
+        // Die Tokens der anderen kennt dieses Gerät nicht: Sie kommen zurück, indem sie sich auswählen.
+        plaetze: tischInfo.plaetze.map((p) => ({
+            platz: p.platz, spielerId: p.spielerId, token: p.platz === ich ? eigenesToken : null, ki: p.ki,
+            // Spec 021 G2/G3: Schlüssel und Token-Hashes der anderen, damit sie mit ihrem Token zurückkommen.
+            tokenHash: p.tokenHash ?? null, schluessel: p.platz === ich ? null : p.schluessel ?? null,
+            // Spec 038: Wer den Regeln schon zugestimmt hat, bleibt einverstanden (gleiches Profil).
+            regelnOk: p.regelnOk ? profilKennung(tischInfo.profil) : null,
+        })),
+        nummer: tischInfo.nummer ?? 1,
+        // Derselbe Raum: Die anderen finden den neuen Gastgeber ohne neuen Scan (Spec 030).
+        ...(tischInfo.raum ? { raum: tischInfo.raum } : {}),
+    };
 }
 //# sourceMappingURL=gastgeber.js.map

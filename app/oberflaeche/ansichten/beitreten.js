@@ -1,7 +1,8 @@
 // Beitreten (Spec 010, 030; Mockups „Beitreten“ und „Lobby“): Einladung per QR beantworten oder per Link verbinden,
 // sich auswählen.
-import { abweichungenVonDdv } from "../../kern/profile.js";
-import { filzkopf, kopf } from "../bausteine.js";
+import { profilKennung } from "../../kern/profile.js";
+import { regelnFuerHeuteKarte } from "../regeln.js";
+import { filzkopf, kopf, installLinkWartestube } from "../bausteine.js";
 import { h } from "../dom.js";
 import { qrCode } from "../qr.js";
 import { istRaum } from "../../netz/raum.js";
@@ -167,10 +168,36 @@ function inhalt(app, t) {
         }, wartet ? "Warte auf Bestätigung …" : neu ? (neuerName.trim() ? `Als ${neuerName.trim()} Platz nehmen` : "Namen eingeben") : gewaehlt ? `Als ${gewaehlt.name} Platz nehmen` : "Wähle zuerst dich aus"), h("p", { class: "leise", style: "margin: 0" }, "Kein Konto, keine E-Mail. Dieses Gerät merkt sich deinen Platz an diesem Tisch."), nichtMitspielen(app, c));
     }
     // ---------- Lobby ----------
-    const ab = abweichungenVonDdv(ti.profil);
-    return h("div", { class: "seite" }, filzkopf(`${ti.gastgeberName}s Tisch`, c.verbunden ? "verbunden" : "Verbindung weg"), h("section", { class: "plaetze", "aria-label": "Plätze am Tisch" }, ti.plaetze.map((p) => h("div", { class: "platz-zeile", "data-platz": p.platz }, h("span", { class: "platz-nr" }, String(p.platz)), h("span", { class: "platz-name" }, p.name ?? "Platz frei", p.platz === c.platz ? h("span", { class: "leise" }, " · du") : null), p.platz === c.platz ? h("button", { class: "knopf text", "data-fokus": "name-aendern", onclick: () => app.zeigeBlatt(nameBlatt(app, c, p.name ?? "")) }, "Name ändern") : null, h("span", { class: `platz-status ${p.verbunden ? "ok" : ""}` }, p.spielerId ? (p.verbunden ? "da" : ti.schonLive === false ? "noch nicht da" : "getrennt") : "frei")))), h("p", {}, `${ti.gastgeberName} startet, sobald alle Plätze besetzt sind (auch mit KI). Gespielt wird im Uhrzeigersinn.`), h("section", { class: "karte" }, h("strong", {}, `Regeln: ${ti.profil.name}`), ab.length === 0 ? h("p", { class: "leise", style: "margin: 0" }, "genau nach DDV-Turnierregeln")
-        : h("ul", { style: "margin: 0; padding-left: 18px" }, ab.map((a) => h("li", {}, a)))), h("p", { class: "leise" }, "Jetzt schon quer halten, dann geht es gleich los."), nichtMitspielen(app, c));
+    // Spec 038: Vor dem ersten Spiel bestätigt jeder Gast die Regeln mit „Passt“. Ein älterer Gastgeber kennt das nicht
+    // (`regelnOffen` fehlt): Dann stehen die Regeln nur zum Lesen da.
+    const fragen = ti.regelnOffen === true;
+    const kennung = profilKennung(ti.profil);
+    const ok = fragen && ti.plaetze[c.platz - 1]?.regelnOk === true;
+    const vorher = zugestimmt.get(ti.tischId);
+    if (ok)
+        zugestimmt.set(ti.tischId, { kennung, profil: ti.profil });
+    const geaendert = !ok && vorher && vorher.kennung !== kennung ? vorher.profil : null;
+    const installLink = installLinkWartestube(app, ti.tischId);
+    return h("div", { class: "seite wartestube" }, 
+    // Spec 042: Gäste im Browser sehen in der Unterzeile „Als App installieren“ (dort wird die Wartestube nicht höher).
+    filzkopf(`${ti.gastgeberName}s Tisch`, [c.verbunden ? "verbunden" : "Verbindung weg", installLink ? " · " : null, installLink]), c.meldung ? h("p", { class: "hinweis fehler", role: "alert" }, c.meldung) : null, regelnFuerHeuteKarte(app, ti.profil, {
+        vorher: geaendert,
+        // Nach einer Änderung steht der Hinweis in der Karte (statt eines eigenen Kastens: 390×844 ohne Scrollen).
+        unten: [geaendert
+                ? h("p", { class: "regeln-geaendert", role: "status", "data-regeln-geaendert": "" }, `${ti.gastgeberName} hat die Regeln geändert.`)
+                : fragen && !ok ? h("p", { class: "leise", style: "margin: 0" }, `Etwas soll anders sein? Sag es ${ti.gastgeberName} – bis zum ersten Spiel lassen sich die Regeln noch ändern.`) : null],
+    }), h("section", { class: "plaetze kompakt", "aria-label": "Plätze am Tisch" }, ti.plaetze.map((p) => h("div", { class: "platz-zeile", "data-platz": p.platz }, h("span", { class: "platz-nr" }, String(p.platz)), h("span", { class: "platz-name" }, p.name ?? "Platz frei", p.platz === c.platz ? h("span", { class: "leise" }, " · du") : null), p.platz === c.platz ? h("button", { class: "knopf text", "data-fokus": "name-aendern", onclick: () => app.zeigeBlatt(nameBlatt(app, c, p.name ?? "")) }, "Name ändern") : null, h("span", { class: `platz-status ${p.verbunden ? "ok" : ""}` }, p.spielerId ? (p.verbunden ? "da" : ti.schonLive === false ? "noch nicht da" : "getrennt") : "frei")))), h("div", { class: "dehnen" }), fragen && !ok && !c.verbunden
+        ? h("p", { class: "hinweis info", role: "status", style: "margin: 0" }, "Verbindung weg – „Passt“ geht, sobald du wieder verbunden bist.")
+        : fragen && !ok
+            ? h("button", {
+                class: "knopf haupt", "data-fokus": "passt",
+                onclick: () => { zugestimmt.set(ti.tischId, { kennung, profil: ti.profil }); c.regelnOk(kennung); app.zeichne(); },
+            }, "Passt")
+            : h("p", { class: "hinweis info", role: "status", style: "margin: 0", ...(ok ? { "data-zugestimmt": "" } : {}) }, ok ? `Du hast zugestimmt. ${ti.gastgeberName} startet${ti.plaetze.every((p) => p.spielerId) ? " gleich" : ", sobald alle sitzen"}. Jetzt schon quer halten.`
+                : `${ti.gastgeberName} startet, sobald alle Plätze besetzt sind. Jetzt schon quer halten.`), nichtMitspielen(app, c));
 }
+/** Spec 038: Regeln, denen dieses Gerät je Tisch zugestimmt hat – ändert der Gastgeber sie, stehen die Änderungen mit „neu:“. */
+const zugestimmt = new Map();
 /**
  * Spec 017: Läuft die Seite in einer App-internen Ansicht (Link aus WhatsApp, Instagram, Facebook …)? Dort trennt der
  * Wechsel in eine andere App die Verbindung, und Wiederverbinden klappt schlechter.

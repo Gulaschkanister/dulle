@@ -1,6 +1,7 @@
-// Einstellungen dieses Geräts (Spec 011, 030, 005): Kartensatz, Verbindung (TURN), Export an eine eigene Seite.
+// Einstellungen dieses Geräts (Spec 011, 030, 005, 040): Kartensatz, Verbindung (TURN), Export an die Homepage.
 import { filzkopf, installAnleitung, kurzanleitung, meldung } from "../bausteine.js";
 import { ladenKnopf } from "../sicherung.js";
+import { speicherText } from "../../speicher/persistenz.js";
 import { h } from "../dom.js";
 import { alleKartensaetze, istEigener, karte, kartensatz, loescheKartensatz, speichereKartensatz, waehleKartensatz } from "../karten.js";
 import { pruefeKartensatz } from "../../kern/kartensatz.js";
@@ -11,7 +12,8 @@ import { netzText } from "../../netz/netztest.js";
 import { soFunktioniertEs } from "../verbindungsHilfe.js";
 import { TURN_MAX, turnAdresseGueltig } from "../../netz/turn.js";
 import { pruefeTurn } from "../../netz/turnPruefung.js";
-import { exportEinstellung, exportJetzt, exportLaeuft, exportStand, ladeExport, speichereExport, spielLaeuft, verbindungPruefen } from "../export.js";
+import { autoSenden, exportAuto, exportEinstellung, exportHeimnetz, exportJetzt, exportLaeuft, exportStand, ladeExport, speichereExport, spielLaeuft, verbindungPruefen } from "../export.js";
+import { bilderAnzahl, bilderLoeschen, bilderStand, profilbilderAn, setzeProfilbilder } from "../profilbilder.js";
 import { pruefeAdresse } from "../../netz/export.js";
 const VORSCHAU = ["herz-A-a", "herz-10-a", "herz-K-a", "herz-D-a", "herz-B-a", "herz-9-a"];
 const FARBEN = ["kreuz-D-a", "pik-D-a", "herz-D-a", "karo-D-a"];
@@ -31,7 +33,8 @@ export function einstellungen(app, teile = []) {
     // Spec 017: Hilfe mit Kurzanleitung; Spec 018 (Gestaltung): „Als App installieren“ als eigener Abschnitt.
     h("section", { class: "gruppe", "aria-labelledby": "hilfe-titel" }, h("h2", { id: "hilfe-titel" }, "Hilfe"), kurzanleitung(true)), h("section", { class: "gruppe", "aria-labelledby": "app-titel" }, h("h2", { id: "app-titel" }, "Als App installieren"), app.alsApp ? h("p", { class: "leise", style: "margin: 0" }, "Dulle läuft schon als App.") : installAnleitung(app)), 
     // Spec 018: eine Runde aus einer Sicherungsdatei laden (früher auf der Startseite).
-    h("section", { class: "gruppe", "aria-labelledby": "datei-titel" }, h("h2", { id: "datei-titel" }, "Sicherung laden"), h("p", { class: "leise", style: "margin: 0" }, "Eine Runde aus einer Sicherungsdatei übernehmen, z. B. von einem anderen Handy."), ladenKnopf(app)), h("section", { class: "gruppe", "aria-labelledby": "kartensatz-titel" }, h("h2", { id: "kartensatz-titel" }, "Kartensatz"), h("div", { class: "liste-saetze", role: "radiogroup", "aria-labelledby": "kartensatz-titel" }, alleKartensaetze().map((satz) => h("button", {
+    // Spec 022 B: Behält der Browser die Daten? Sonst regelmäßig als Datei sichern.
+    h("section", { class: "gruppe", "aria-labelledby": "datei-titel" }, h("h2", { id: "datei-titel" }, "Sicherung"), h("p", { class: "leise", style: `margin: 0${app.persistenz === "dauerhaft" ? "" : "; color: var(--warning)"}`, "data-speicher": app.persistenz }, speicherText(app.persistenz)), h("p", { class: "leise", style: "margin: 0" }, "Eine Runde aus einer Sicherungsdatei übernehmen, z. B. von einem anderen Handy."), ladenKnopf(app)), h("section", { class: "gruppe", "aria-labelledby": "kartensatz-titel" }, h("h2", { id: "kartensatz-titel" }, "Kartensatz"), h("div", { class: "liste-saetze", role: "radiogroup", "aria-labelledby": "kartensatz-titel" }, alleKartensaetze().map((satz) => h("button", {
         class: "wahl satz-wahl", role: "radio", "aria-checked": String(satz.id === aktuell), "data-fokus": `satz-${satz.id}`,
         onclick: () => { waehleKartensatz(satz.id); app.zeichne(); },
     }, h("span", { class: "satz-kopf" }, h("strong", {}, satz.name), h("span", { class: "leise" }, satz.beschreibung)), h("span", { class: "satz-reihe", "aria-hidden": "true" }, VORSCHAU.map((id) => karte(id, { groesse: "klein", satz }))), h("span", { class: "satz-reihe", "aria-hidden": "true" }, FARBEN.map((id) => karte(id, { groesse: "klein", satz })))))), 
@@ -64,7 +67,13 @@ export function einstellungen(app, teile = []) {
 const exportEntwurf = {};
 /** Ergebnis von „Empfang prüfen“ und „Jetzt senden“: unter den Knöpfen, wo man getippt hat (UI-Prüfung 005). */
 let exportMeldung = null;
-/** Spec 005: optionaler Export an eine eigene Seite (z. B. die Homepage). */
+/** Spec 040 (UI-Prüfung): In den Einstellungen sagt der Stand nach einer Sperre, was zu tun ist. */
+const GESPERRT_TEXT = {
+    schluessel: "Die Homepage hat den Schlüssel abgelehnt. Schlüssel neu einfügen und „Empfang prüfen“ tippen.",
+    nichtEingerichtet: "Auf der Homepage ist noch kein Schlüssel eingerichtet. Dort einrichten, dann „Empfang prüfen“ tippen.",
+    keineSpiele: "Diese Homepage nimmt keine Spiele an. Stimmt die Adresse? Danach „Empfang prüfen“ tippen.",
+};
+/** Spec 005, 040: optionaler Export an die eigene Homepage. */
 function exportBereich(app) {
     const e = exportEinstellung();
     if (e === undefined) {
@@ -72,6 +81,8 @@ function exportBereich(app) {
         return h("div", {});
     }
     const st = exportStand();
+    const au = exportAuto();
+    const heimnetz = exportHeimnetz();
     const wert = (id) => document.getElementById(id)?.value.trim() ?? "";
     // Felder speichern beim Verlassen, ohne neu zu zeichnen: sonst ginge verloren, was man im nächsten Feld schon tippt.
     const speichern = async (auto = e?.auto ?? true, neuZeichnen = true) => {
@@ -88,15 +99,15 @@ function exportBereich(app) {
         return true;
     };
     const zeit = (iso) => new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-    return h("details", { class: "gruppe", "data-export": "", ...(e || exportEntwurf.adresse || exportMeldung ? { open: true } : {}) }, h("summary", {}, "Export an eine eigene Seite"), h("p", { class: "leise" }, "Nur, wenn du eine eigene Seite hast, die Spiele empfängt (z. B. deine Homepage). Ohne Eintrag sendet die App nichts."), h("label", { for: "export-adresse" }, "Adresse"), h("input", { id: "export-adresse", type: "url", inputmode: "url", placeholder: "https://…", value: exportEntwurf.adresse ?? e?.adresse ?? "", autocomplete: "off", spellcheck: false,
+    return h("details", { class: "gruppe", "data-export": "", ...(e || exportEntwurf.adresse || exportMeldung ? { open: true } : {}) }, h("summary", {}, "Export an die Homepage"), e && heimnetz === "verweigert" && !(exportMeldung && !exportMeldung.fehler) ? h("p", { class: "hinweis fehler", "data-heimnetz": "verweigert" }, "Der Browser erlaubt den Zugriff aufs Heimnetz nicht. In den Website-Einstellungen des Browsers „Geräte im lokalen Netzwerk“ erlauben.") : null, h("p", { class: "leise" }, "Nur, wenn du eine eigene Homepage hast, die Spiele empfängt und Profilbilder liefert. Ohne Adresse sendet und holt die App nichts."), h("label", { for: "export-adresse" }, "Adresse der Homepage"), h("input", { id: "export-adresse", type: "url", inputmode: "url", placeholder: "https://homepage.…:8443", value: exportEntwurf.adresse ?? e?.adresse ?? "", autocomplete: "off", spellcheck: false,
         oninput: (ev) => { exportEntwurf.adresse = ev.target.value; exportMeldung = null; }, onchange: () => void speichern(undefined, false) }), h("label", { for: "export-schluessel" }, "Schlüssel"), h("input", { id: "export-schluessel", type: "password", value: exportEntwurf.schluessel ?? e?.schluessel ?? "", autocomplete: "off",
-        oninput: (ev) => { exportEntwurf.schluessel = ev.target.value; }, onchange: () => void speichern(undefined, false) }), h("p", { class: "leise" }, "Gesendet werden alle Ereignisse der Runden auf diesem Gerät, mit den Namen der Spieler."), h("div", { class: "chips" }, h("button", {
+        oninput: (ev) => { exportEntwurf.schluessel = ev.target.value; }, onchange: () => void speichern(undefined, false) }), h("p", { class: "leise" }, "Gesendet werden alle Spiele der Runden auf diesem Gerät, mit den Namen der Spieler, aber keine Übungsspiele."), h("div", { class: "chips" }, h("button", {
         class: "wahl", "aria-pressed": String(e?.auto ?? true), "data-fokus": "export-auto", disabled: !e,
         onclick: () => void speichern(!(e?.auto ?? true)),
-    }, `Nach „Abend abschließen“ automatisch senden: ${(e?.auto ?? true) ? "an" : "aus"}`)), h("div", { class: "raster-2" }, h("button", { class: "knopf", "data-fokus": "export-pruefen", disabled: exportLaeuft(), onclick: async () => {
+    }, `Automatisch senden, wenn die Homepage erreichbar ist: ${(e?.auto ?? true) ? "an" : "aus"}`)), e?.auto && heimnetz === "fragen" && !au.bestaetigt ? h("p", { class: "leise", "data-heimnetz": "fragen" }, "Einmal „Empfang prüfen“ tippen, damit der Browser das Heimnetz erlaubt.") : null, h("div", { class: "raster-2" }, h("button", { class: "knopf", "data-fokus": "export-pruefen", disabled: exportLaeuft(), onclick: async () => {
             if (!(await speichern()))
                 return;
-            const f = await verbindungPruefen();
+            const f = await verbindungPruefen(app);
             exportMeldung = { text: f ?? "Empfang klappt.", fehler: !!f };
             app.zeichne();
         } }, "Empfang prüfen"), h("button", { class: "knopf", "data-fokus": "export-senden", disabled: exportLaeuft() || spielLaeuft(), onclick: async () => {
@@ -104,10 +115,34 @@ function exportBereich(app) {
                 return;
             const s = await exportJetzt(app);
             if (s) {
-                exportMeldung = { text: s.fehler ?? (s.wartend ? `Gesendet, ${s.wartend} warten noch.` : "Alles gesendet."), fehler: !!s.fehler };
+                exportMeldung = { text: s.fehler ?? (s.wartend ? "Gesendet, aber noch nicht alles angekommen." : "Alles gesendet."), fehler: !!s.fehler };
                 app.zeichne();
             }
-        } }, exportLaeuft() ? "Sendet …" : "Jetzt senden")), spielLaeuft() ? h("p", { class: "leise" }, "Während ein Spiel läuft, wird nicht gesendet. Nach dem Spiel geht „Jetzt senden“ wieder.") : null, exportMeldung ? h("p", { class: exportMeldung.fehler ? "hinweis fehler" : "hinweis info", role: exportMeldung.fehler ? "alert" : "status" }, exportMeldung.text) : null, e && st && !exportMeldung?.fehler ? h("p", { class: `${st.fehler ? "hinweis fehler" : "leise"}`, "data-export-stand": "" }, st.fehler ? `Letzter Versuch: ${st.fehler}` : `Zuletzt gesendet: ${st.zuletzt ? zeit(st.zuletzt) : "noch nie"} · ${st.gesendet} Ereignisse${st.wartend ? ` · ${st.wartend} warten` : ""}`) : null);
+        } }, exportLaeuft() ? "Sendet …" : "Jetzt senden")), spielLaeuft() ? h("p", { class: "leise" }, "Während ein Spiel läuft, wird nicht gesendet. Nach dem Spiel geht „Jetzt senden“ wieder.") : null, exportMeldung ? h("p", { class: exportMeldung.fehler ? "hinweis fehler" : "hinweis info", role: exportMeldung.fehler ? "alert" : "status" }, exportMeldung.text) : null, e && (st || au.gesperrt) && !exportMeldung?.fehler ? h("p", { class: `${au.gesperrt || st?.fehler ? "hinweis fehler" : "leise"}`, "data-export-stand": "" }, au.gesperrt ? GESPERRT_TEXT[au.gesperrt] ?? `Letzter Versuch: ${st?.fehler ?? ""}` : !st ? "" : st.fehler ? `Letzter Versuch: ${st.fehler}` : `Zuletzt gesendet: ${st.zuletzt ? zeit(st.zuletzt) : "noch nie"}${st.spiele !== undefined ? ` · ${st.spiele === 1 ? "1 Spiel" : `${st.spiele} Spiele`}` : ""}${st.wartend ? " · noch nicht alles angekommen" : ""}`) : null, e ? profilbilderBereich(app) : null);
+}
+/** Spec 041: Schalter „Profilbilder von der Homepage“ und „Bilder löschen“ – nur mit eingetragener Homepage. */
+function profilbilderBereich(app) {
+    const an = profilbilderAn();
+    const anzahl = bilderAnzahl();
+    const st = bilderStand();
+    const gesperrt = exportAuto().gesperrt;
+    const bilder = anzahl === 1 ? "1 Bild" : `${anzahl} Bilder`;
+    // Erstnutzer 041: „verknüpfen“ wie auf der Homepage (nicht „verbunden“, das ist in Dulle die Netzverbindung).
+    const wie = "Spieler, die du auf der Homepage (Seite Dulle) mit einem Profil verknüpft hast, bekommen dessen Bild.";
+    const text = !an ? "Aus: Dulle zeigt nur die Namen. Gespeicherte Bilder sind gelöscht."
+        : gesperrt ? `${anzahl > 0 ? `${bilder} auf diesem Gerät. ` : ""}Neue Bilder kommen erst, wenn die Homepage den Schlüssel wieder annimmt (siehe oben).`
+            : st.angeboten === false ? "Diese Homepage bietet keine Profilbilder an."
+                : anzahl > 0 ? `${bilder} auf diesem Gerät. Sie bleiben hier und gehen an niemanden weiter. Weitere: auf der Homepage verknüpfen.`
+                    : st.geloescht ? "Bilder gelöscht. Sie kommen wieder, sobald Dulle die Homepage das nächste Mal erreicht. Ganz ohne Bilder: den Schalter darüber auf „aus“ stellen."
+                        : `${wie} Es bleibt auf diesem Gerät.`;
+    return h("div", { class: "gruppe", "data-profilbilder": "" }, h("div", { class: "chips" }, h("button", {
+        class: "wahl", "aria-pressed": String(an), "data-fokus": "profilbilder", onclick: () => void setzeProfilbilder(app, !an).then(() => { if (!an)
+            void autoSenden(app); }),
+    }, `Profilbilder von der Homepage: ${an ? "an" : "aus"}`)), h("p", { class: "leise", "data-bilder-stand": "" }, text, an && !gesperrt && st.fehler ? h("span", { "data-bilder-fehler": "" }, ` Letzter Versuch: ${st.fehler}`) : null), an && anzahl > 0 ? h("button", {
+        class: "knopf", "data-fokus": "bilder-loeschen",
+        // UI 041: Der Knopf verschwindet danach; der Fokus geht zum Schalter, nicht verloren.
+        onclick: () => void bilderLoeschen(app).then(() => requestAnimationFrame(() => document.querySelector('[data-fokus="profilbilder"]')?.focus())),
+    }, "Bilder löschen") : null);
 }
 /** Spec 019 I: „Zurück“ führt zur Einladeseite, wenn man von dort über „TURN eintragen“ kam. */
 function zurueckZiel(teile) {

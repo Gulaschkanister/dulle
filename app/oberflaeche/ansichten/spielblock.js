@@ -3,6 +3,7 @@ import { platzSchluessel } from "../../kern/typen.js";
 import { istSoloSpiel } from "../../kern/wertung.js";
 import { bewegungMs, filzkopf, homeHinweis, kopf, kurzNamen, meldung, spielerName, zaehleHoch } from "../bausteine.js";
 import { datumKurz, h, punkteText } from "../dom.js";
+import { avatar } from "../profilbilder.js";
 import { merkeProfil, regelnWahlBlatt } from "../regeln.js";
 import { plaetzeAus, spielerWahl, tischskizze } from "../sitzwahl.js";
 import { tisch } from "../tisch.js";
@@ -106,7 +107,11 @@ export function spielblock(app, teile) {
         ? h("div", { class: "hinweis fehler", role: "alert" }, `Zwei Geräte haben diesen Abend gleichzeitig beschrieben (Spiel ${s.konflikte.flatMap((k) => k.spielNummern).join(", ")}). Prüfe die Spiele und korrigiere oder verwirf das falsche.`)
         : null, h("div", { class: "block-huelle" }, h("div", { class: "block", role: "table", "aria-label": "Spielblock" }, 
     // Spec 018: Die Legende steht im Block über der Kopfzeile (davor lag sie halb unter dem Filzkopf).
-    zeilen.length > 0 ? h("div", { class: "block-legende", role: "caption" }, `Zahlen: Stand nach dem Spiel · Unterstrichen: Gewinner · S Solo${s.spiele.some((sp) => sp.daten.praemie) ? " · H Hochzeitsprämie" : ""} · B Bock${gemischt ? " · E eingetragen" : ""} · Zeile antippen für Details`) : null, h("div", { class: "block-zeile kopfzeile", style: `--spalten: ${ids.length}`, role: "row" }, h("span", {}, "Nr"), ids.map((id) => h("span", { title: spielerName(r, id) }, kurz[id])), h("span", {}, "Wert")), zeilen.length === 0 ? h("p", { class: "leer", style: "padding: 16px 16px 16px 56px; margin: 0" }, "Noch kein Spiel. Nach dem ersten Spiel unten auf „Spiel eintragen“ tippen.") : zeilen, zeilen.length > 0
+    zeilen.length > 0 ? h("div", { class: "block-legende", role: "caption" }, `Zahlen: Stand nach dem Spiel · Unterstrichen: Gewinner · S Solo${s.spiele.some((sp) => sp.daten.praemie) ? " · H Hochzeitsprämie" : ""} · B Bock${gemischt ? " · E eingetragen" : ""} · Zeile antippen für Details`) : null, h("div", { class: "block-zeile kopfzeile", style: `--spalten: ${ids.length}`, role: "row" }, h("span", {}, "Nr"), ids.map((id) => {
+        // Spec 041: Bild über dem Kurznamen; der Name in eigenem span, damit lange Namen weiter mit „…“ enden.
+        const bild = avatar(id, "mini");
+        return bild ? h("span", { title: spielerName(r, id), class: "mit-avatar" }, bild, h("span", { class: "kopf-name" }, kurz[id])) : h("span", { title: spielerName(r, id) }, kurz[id]);
+    }), h("span", {}, "Wert")), zeilen.length === 0 ? h("p", { class: "leer", style: "padding: 16px 16px 16px 56px; margin: 0" }, "Noch kein Spiel. Nach dem ersten Spiel unten auf „Spiel eintragen“ tippen.") : zeilen, zeilen.length > 0
         ? h("div", { class: "block-zeile summe", style: `--spalten: ${ids.length}` }, h("span", {}, "Σ"), summenZellen, h("span", {}))
         : null)), h("div", { class: "dehnen" }), 
     // Fußleiste bleibt unten im Daumenbereich, auch an langen Abenden mit vielen Zeilen.

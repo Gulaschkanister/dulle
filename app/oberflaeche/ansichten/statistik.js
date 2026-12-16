@@ -7,6 +7,7 @@ import { zusammenfuehrungenAus } from "../../kern/projektion.js";
 import { leseLokal, schreibeLokal } from "../app.js";
 import { filzkopf, kopf, meldung, spielerBlatt, spielerName } from "../bausteine.js";
 import { datumKurz, h, heute } from "../dom.js";
+import { avatar } from "../profilbilder.js";
 import { ungesichert } from "../sicherung.js";
 import { wizardKennzahlen } from "../../kern/wizard.js";
 const ZEITRAUM = (rundeId) => `dulle.zeitraum.${rundeId}`;
@@ -55,12 +56,14 @@ export function statistik(app, teile) {
     })
         .filter((z) => z.spiele > 0)
         .sort((a, b) => b.punkte - a.punkte || name(a.id).localeCompare(name(b.id), "de"));
+    // Spec 041: Hat jemand ein Bild, bekommen alle Zeilen den Platz dafür (Namen bleiben bündig).
+    const mitBildern = zeilen.some((z) => avatar(z.id) !== null);
     return h("div", { class: "seite" }, filzkopf("Statistik", r.name, { rechts: h("a", { class: "knopf", href: `#/runde/${r.id}` }, "Zur Runde") }), meldung(app), h("div", { class: "chips", role: "group", "aria-label": "Zeitraum" }, ZEITRAEUME.map(([id, text]) => h("button", {
         class: "wahl", "aria-pressed": String(zeitraum === id), "data-fokus": `zeitraum-${id}`,
         onclick: () => { schreibeLokal(ZEITRAUM(r.id), id); app.zeichne(); },
     }, text))), kiSchalter(app, r), h("p", { class: "leise", style: "margin: 0", "data-ueberblick": "" }, ueberblick(spiele)), zeilen.length === 0 ? null : h("section", { class: "karte", "aria-labelledby": "rangliste-titel" }, h("h2", { id: "rangliste-titel" }, "Rangliste"), h("div", { class: "endstand", role: "list" }, zeilen.map((z, i) => h("a", {
         class: "endstand-zeile", role: "listitem", href: `#/runde/${r.id}/spieler/${z.id}`, style: "color: inherit; text-decoration: none",
-    }, h("span", { class: "platz" }, `${zeilen.findIndex((x) => x.punkte === z.punkte) + 1 || i + 1}.`), h("span", { class: "name", style: "display: flex; flex-direction: column" }, h("span", { class: "kuerzen" }, name(z.id)), h("span", { class: "leise", style: "font-size: 13px; font-weight: 400" }, `${z.spiele} ${z.spiele === 1 ? "Spiel" : "Spiele"} · ${z.abende} ${z.abende === 1 ? "Abend" : "Abende"} · ${z.quote ? gewinnquote.format(z.quote.wert) : "–"} gewonnen`)), h("span", { class: `punkte ${z.punkte > 0 ? "plus" : z.punkte < 0 ? "minus" : ""}`, "data-rang": name(z.id) }, punkteGesamt.format(z.punkte)))))));
+    }, h("span", { class: "platz" }, `${zeilen.findIndex((x) => x.punkte === z.punkte) + 1 || i + 1}.`), mitBildern ? avatar(z.id) ?? h("span", { class: "avatar liste leer", "aria-hidden": "true" }) : null, h("span", { class: "name", style: "display: flex; flex-direction: column" }, h("span", { class: "kuerzen" }, name(z.id)), h("span", { class: "leise", style: "font-size: 13px; font-weight: 400" }, `${z.spiele} ${z.spiele === 1 ? "Spiel" : "Spiele"} · ${z.abende} ${z.abende === 1 ? "Abend" : "Abende"} · ${z.quote ? gewinnquote.format(z.quote.wert) : "–"} gewonnen`)), h("span", { class: `punkte ${z.punkte > 0 ? "plus" : z.punkte < 0 ? "minus" : ""}`, "data-rang": name(z.id) }, punkteGesamt.format(z.punkte)))))));
 }
 /** #/runde/<id>/spieler/<spielerId> */
 export function spielerProfil(app, teile) {
@@ -86,8 +89,11 @@ export function spielerProfil(app, teile) {
     const liste = werte.filter(({ k }) => !k.kopf);
     const enthaelt = [...zusammenfuehrungenAus(app.ereignisse, r.id)].filter(([, z]) => !z.aufgehoben && z.nach === id);
     const { spiele: ungesicherte, zuletzt } = ungesichert(app, r.id);
+    const bild = avatar(id, "gross");
+    const statistikKnopf = h("a", { class: "knopf", href: `#/runde/${r.id}/statistik` }, "Statistik");
     return h("div", { class: "seite" }, filzkopf(spieler.name, `${r.name} · ${abende} ${abende === 1 ? "Abend" : "Abende"} · ${eigene.length} ${eigene.length === 1 ? "Spiel" : "Spiele"}${zeitraum === "alle" ? "" : ` · ${zeitraumText}`}`, {
-        rechts: h("a", { class: "knopf", href: `#/runde/${r.id}/statistik` }, "Statistik"),
+        // Spec 041: Mit Bild (96 px) passt der Knopf nicht mehr rechts daneben; er steht dann in der Knopfzeile darunter.
+        ...(bild ? { aktionen: statistikKnopf, bild } : { rechts: statistikKnopf }),
     }), meldung(app), eigene.length === 0
         ? h("p", { class: "leer" }, "Noch keine Spiele in diesem Zeitraum.")
         : [

@@ -3,6 +3,7 @@
 import { leseLokal, schreibeLokal } from "../app.js";
 import { filzkopf, homeHinweis, kopf, meldung, spielerAnlegenBlatt, spielerBlatt, spielerName } from "../bausteine.js";
 import { datumKurz, h, punkteText } from "../dom.js";
+import { avatar } from "../profilbilder.js";
 import { sicherungsBereich } from "../sicherung.js";
 import { wizardRangfolge } from "../../kern/wizard.js";
 let ausgeblendeteZeigen = false;
@@ -26,9 +27,9 @@ export function runde(app, teile) {
     const offen = app.offeneSitzung(r.id, true);
     const offenePartie = wizard ? app.offenePartie(r.id) : undefined;
     return h("div", { class: "seite" }, filzkopf(r.name, wizard ? "Runde · Wizard" : "Runde", { motiv: true, aktionen: [h("a", { class: "knopf", href: "#/", "data-fokus": "startseite" }, "Startseite"), h("a", { class: "knopf", href: `#/runde/${r.id}/statistik`, "data-fokus": "statistik" }, "Statistik")] }), homeHinweis(app), meldung(app), h("section", { class: "gruppe", "aria-labelledby": "spieler-titel" }, h("h2", { id: "spieler-titel" }, "Spieler"), h("div", { class: "chips" }, sichtbar.map((s) => h("button", {
-        class: `chip${s.ausgeblendet ? " ausgeblendet" : ""}`, "data-fokus": `spieler-${s.id}`, "aria-haspopup": "dialog",
+        class: `chip${s.ausgeblendet ? " ausgeblendet" : ""}${avatar(s.id) ? " mit-avatar" : ""}`, "data-fokus": `spieler-${s.id}`, "aria-haspopup": "dialog",
         onclick: () => app.zeigeBlatt(spielerBlatt(app, r, s.id, true)),
-    }, s.name)), h("button", { class: "chip neu", "data-fokus": "spieler-anlegen", onclick: () => app.zeigeBlatt(spielerAnlegenBlatt(app, r)) }, "+ Spieler anlegen")), h("div", { class: "leise" }, spieler.length > 0 ? "Antippen zum Umbenennen, für Statistik oder Ausblenden" : `Lege die Spieler eurer Runde an, mindestens ${wizard ? "drei" : "vier"}.`, anzahlAusgeblendet > 0
+    }, avatar(s.id, "klein"), s.name)), h("button", { class: "chip neu", "data-fokus": "spieler-anlegen", onclick: () => app.zeigeBlatt(spielerAnlegenBlatt(app, r)) }, "+ Spieler anlegen")), h("div", { class: "leise" }, spieler.length > 0 ? "Antippen zum Umbenennen, für Statistik oder Ausblenden" : `Lege die Spieler eurer Runde an, mindestens ${wizard ? "drei" : "vier"}.`, anzahlAusgeblendet > 0
         ? [" · ", h("button", { class: "knopf text leise", style: "min-height: 0", onclick: () => { ausgeblendeteZeigen = !ausgeblendeteZeigen; app.zeichne(); } }, ausgeblendeteZeigen ? "ausgeblendete verbergen" : `${anzahlAusgeblendet} ausgeblendet`)]
         : null)), wizard ? partienBereich(app, r) : h("section", { class: "gruppe", "aria-labelledby": "abende-titel" }, h("h2", { id: "abende-titel" }, "Abende"), abende.length === 0
         ? h("p", { class: "leise" }, "Noch keine Abende.")

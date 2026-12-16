@@ -1,5 +1,6 @@
 // Formprüfung (Spec 000, Stufe 1 der Prüfung): jedes Ereignis für sich, ohne Blick auf andere.
 // Gilt beim Erzeugen und beim Import. Meldungen sind deutsch und nennen das Feld.
+import { SOLOARTEN } from "./spiel/stich.js";
 import { istBekannterTyp } from "./katalog.js";
 import { SCHEMA_VERSION, SITZUNGS_TYPEN } from "./typen.js";
 import { istUlid } from "./ulid.js";
@@ -69,6 +70,8 @@ function plaetze(wert) {
         }
         else if (platz["art"] === "ki") {
             fehler.push(...id(platz, "ki").map((m) => `plaetze[${i}].${m}`));
+            if (platz["staerke"] !== undefined && !STAERKEN.includes(platz["staerke"]))
+                fehler.push(`plaetze[${i}].staerke: ${STAERKE_TEXT}`);
         }
         else {
             fehler.push(`plaetze[${i}].art: muss mensch oder ki sein`);
@@ -140,7 +143,7 @@ function spiel(daten) {
     const re = daten["re"];
     if (re === undefined) {
         if (daten["eingabe"] === "rechner" || daten["eingabe"] === "direkt")
-            fehler.push("re: im Rechner und im Direktspiel ist die Re-Partei Pflicht");
+            fehler.push("re: im Rechner und beim Live-Spielen ist die Re-Partei Pflicht");
         if (solo)
             fehler.push("re: beim Solo ist der Solist Pflicht");
     }
@@ -212,9 +215,14 @@ function spiel(daten) {
     }));
     return fehler;
 }
+/** Spec 039 (wie `KiStaerkeName` in typen.ts). */
+const STAERKEN = ["locker", "normal", "stark", "seher"];
+const STAERKE_TEXT = "muss locker, normal, stark oder seher sein";
 // ---------- Prüfer je Typ ----------
 const PRUEFER = {
-    rundeAngelegt: (d) => [...text(d, "name", 1, 40), ...optional(d, "spiel", () => (d["spiel"] === "doppelkopf" || d["spiel"] === "wizard" ? [] : ["spiel: muss doppelkopf oder wizard sein"]))],
+    rundeAngelegt: (d) => [...text(d, "name", 1, 40), ...optional(d, "spiel", () => (d["spiel"] === "doppelkopf" || d["spiel"] === "wizard" ? [] : ["spiel: muss doppelkopf oder wizard sein"])),
+        ...optional(d, "uebung", () => (d["uebung"] === true ? [] : ["uebung: nur true"]))],
+    rundeGeaendert: (d) => wahrheitswert(d, "uebung"),
     rundeUmbenannt: (d) => text(d, "name", 1, 40),
     spielerAngelegt: (d) => [...id(d, "spielerId"), ...text(d, "name", 1, 24)],
     spielerUmbenannt: (d) => [...id(d, "spielerId"), ...text(d, "name", 1, 24)],
@@ -262,7 +270,7 @@ const PRUEFER = {
     vorbehalt: (d) => [
         ...ganzzahl(d, "spielNr", 1), ...ganzzahl(d, "platz", 1, 4),
         ...(["gesund", "vorbehalt", "hochzeit", "solo", "armut"].includes(d["art"]) ? [] : ["art: muss gesund, vorbehalt, hochzeit, solo oder armut sein"]),
-        ...(d["art"] === "solo" && !["damen", "buben", "fleischlos", "kreuz", "pik", "herz", "karo"].includes(d["soloart"]) ? ["soloart: unbekannte Soloart"] : []),
+        ...(d["art"] === "solo" && !SOLOARTEN.includes(d["soloart"]) ? ["soloart: unbekannte Soloart"] : []),
         ...optional(d, "klaerung", () => (["fremder", "fehl", "trumpf"].includes(d["klaerung"]) ? [] : ["klaerung: muss fremder, fehl oder trumpf sein"])),
     ],
     karteGespielt: (d) => [
@@ -316,7 +324,10 @@ const PRUEFER = {
         ...optional(d, "zurueckgenommen", () => wahrheitswert(d, "zurueckgenommen")),
     ],
     kiUebernimmt: (d) => [...ganzzahl(d, "platz", 1, 4), ...text(d, "fuer", 1, 80), ...ganzzahl(d, "spielNr", 1),
-        ...(d["ki"] === undefined || d["ki"] === "gut" || d["ki"] === "notfall" ? [] : ["ki: muss gut oder notfall sein"])],
+        ...(d["ki"] === undefined || d["ki"] === "gut" || d["ki"] === "notfall" ? [] : ["ki: muss gut oder notfall sein"]),
+        ...(d["staerke"] === undefined || STAERKEN.includes(d["staerke"]) ? [] : [`staerke: ${STAERKE_TEXT}`])],
+    kiStaerkeGeaendert: (d) => [...ganzzahl(d, "platz", 1, 4), ...ganzzahl(d, "abSpiel", 1),
+        ...(STAERKEN.includes(d["staerke"]) ? [] : [`staerke: ${STAERKE_TEXT}`])],
     kiGibtAb: (d) => [...ganzzahl(d, "platz", 1, 4), ...text(d, "an", 1, 80), ...ganzzahl(d, "spielNr", 1), ...ganzzahl(d, "stich", 0, 12)],
     wizardPartieBegonnen: (d) => {
         const fehler = [...datumFeld(d)];

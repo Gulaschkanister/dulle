@@ -7,6 +7,8 @@ import { Mitspieler } from "./mitspieler.js";
 export const KI_VERZOEGERUNG_MS = 800;
 /** Antwortet die gute KI nicht so schnell, zieht für diesen Zug die Notfall-KI (Spec 015). */
 export const KI_ZEITLIMIT_MS = 2000;
+/** Spec 039: Stark und Seher rechnen bis 2 s; die Grenze liegt etwas darüber (Worker-Start, Übertragung). */
+export const KI_ZEITLIMIT_LANG_MS = 2600;
 function mitZeitlimit(p, ms) {
     return new Promise((ok, fehler) => {
         const uhr = setTimeout(() => fehler(new Error("Zeitlimit")), ms);
@@ -19,17 +21,19 @@ export class KiSpieler {
     verzoegerung;
     rechner;
     zeitlimit;
+    quelle;
     client;
     laeuft = false;
     beendet = false;
     /** Auf jede Sicht nur einmal handeln: Ein Tisch-Update ohne neue Sicht darf keinen zweiten Zug auslösen. */
     gehandelt = null;
-    constructor(kanal, profil, verzoegerung = KI_VERZOEGERUNG_MS, rechner = null, zeitlimit = KI_ZEITLIMIT_MS) {
+    constructor(kanal, profil, verzoegerung = KI_VERZOEGERUNG_MS, rechner = null, zeitlimit, quelle = { staerke: () => "normal", haende: () => null }) {
         this.kanal = kanal;
         this.profil = profil;
         this.verzoegerung = verzoegerung;
         this.rechner = rechner;
         this.zeitlimit = zeitlimit;
+        this.quelle = quelle;
         this.client = new Mitspieler(kanal);
         this.client.beiAenderung = () => void this.plane();
     }
@@ -44,7 +48,10 @@ export class KiSpieler {
         const start = Date.now();
         let zug;
         try {
-            zug = this.rechner ? await mitZeitlimit(this.rechner(s, this.profil), this.zeitlimit) : kiZug(s, this.profil);
+            const staerke = this.quelle.staerke();
+            const auftrag = { staerke, haende: staerke === "seher" ? this.quelle.haende() : null };
+            const grenze = this.zeitlimit ?? (staerke === "stark" || staerke === "seher" ? KI_ZEITLIMIT_LANG_MS : KI_ZEITLIMIT_MS);
+            zug = this.rechner ? await mitZeitlimit(this.rechner(s, this.profil, auftrag), grenze) : kiZug(s, this.profil);
         }
         catch {
             zug = kiZug(s, this.profil);

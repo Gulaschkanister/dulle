@@ -32,6 +32,11 @@
   --solo-flaeche: #EADFF8;
   --on-solo-flaeche: #3B1F66;
   --solo-punkt: #C9AEF2;
+  /* Spec 036: Seite aus meiner Sicht am Tisch (Filz, hell und dunkel gleich). Immer mit Wort und Zeichen. */
+  --mit-flaeche: #E9F1EC;
+  --on-mit-flaeche: #143528;
+  --gegen-flaeche: #F4D3C8;
+  --on-gegen-flaeche: #6E2412;
 
   --felt: #1D4A39;
   --felt-deep: #143528;

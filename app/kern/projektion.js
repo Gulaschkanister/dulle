@@ -13,7 +13,7 @@ export function projiziere(ereignisse) {
     return projektion;
 }
 function projiziereRunde(rundeId, ereignisse) {
-    const runde = { id: rundeId, name: UNBEKANNTER_NAME, spiel: "doppelkopf", spieler: {}, sitzungen: {}, wizard: {}, profile: {}, unbekannt: 0 };
+    const runde = { id: rundeId, name: UNBEKANNTER_NAME, spiel: "doppelkopf", spieler: {}, sitzungen: {}, wizard: {}, profile: {}, unbekannt: 0, uebung: false };
     const zusammenfuehrungen = new Map();
     const aufgehoben = new Set();
     const rundenEreignisse = ereignisse.filter((e) => !SITZUNGS_TYPEN.has(e.typ)).sort(nachZeit);
@@ -31,6 +31,11 @@ function projiziereRunde(rundeId, ereignisse) {
                     runde.spiel = b.daten.spiel ?? "doppelkopf";
                 spielFest = true;
                 runde.name = b.daten.name;
+                if (b.daten.uebung === true)
+                    runde.uebung = true;
+                break;
+            case "rundeGeaendert":
+                runde.uebung = b.daten.uebung;
                 break;
             case "rundeUmbenannt":
                 runde.name = b.daten.name;
@@ -128,7 +133,7 @@ function projiziereSitzung(sitzungId, ereignisse, aufloesen, runde) {
                 id: sitzungId, datum: d.datum, modus: d.modus, profil: d.profil, plaetze: d.plaetze,
                 abgeschlossen: false, verworfen: false, schreibendesGeraet: b.geraet, hoechsteSeq: 0,
                 spiele: [], neuGegeben: [], summen: {}, praemien: {}, naechsteNr: 1, naechsteVorhand: d.ersteVorhand,
-                widerspruechlich: false, konflikte: [], kiPlatz: d.plaetze.some((p) => p.art === "ki"), mitKi: [],
+                widerspruechlich: false, konflikte: [], kiPlatz: d.plaetze.some((p) => p.art === "ki"), mitKi: [], staerkeWechsel: [],
             };
             continue;
         }
@@ -144,6 +149,11 @@ function projiziereSitzung(sitzungId, ereignisse, aufloesen, runde) {
                 const d = b.daten;
                 if (!kiAb.has(d.platz))
                     kiAb.set(d.platz, d.spielNr);
+                break;
+            }
+            case "kiStaerkeGeaendert": {
+                const d = b.daten;
+                sitzung.staerkeWechsel.push({ platz: d.platz, staerke: d.staerke, abSpiel: d.abSpiel });
                 break;
             }
             case "kiGibtAb": {
@@ -299,5 +309,16 @@ export function nachZeit(a, b) {
 export function nachSeq(a, b) {
     const s = (a.seq ?? 0) - (b.seq ?? 0);
     return s !== 0 ? s : nachZeit(a, b);
+}
+/** Spec 039: Stärke eines KI-Platzes in Spiel `nr` (alte Abende ohne Angabe: „normal“); null, wenn dort ein Mensch sitzt. */
+export function staerkeImSpiel(s, platz, nr) {
+    const p = s.plaetze.find((x) => x.platz === platz);
+    if (!p || p.art !== "ki")
+        return null;
+    let staerke = p.staerke ?? "normal";
+    for (const w of s.staerkeWechsel)
+        if (w.platz === platz && w.abSpiel <= nr)
+            staerke = w.staerke;
+    return staerke;
 }
 //# sourceMappingURL=projektion.js.map

@@ -6,7 +6,8 @@ import { abendBeginnenBlatt } from "./runde.js";
 import { vollbildAn, vollbildSinnvoll } from "../vollbild.js";
 import { datumKurz, h } from "../dom.js";
 import { leseLokal } from "../app.js";
-import { fortsetzen, fortsetzenAlsMitspieler, gescheitertenBeitrittVerwerfen, gespeicherterTisch, letzterStand, tisch, ueben } from "../tisch.js";
+import { fortsetzen, fortsetzenAlsMitspieler, gescheitertenBeitrittVerwerfen, gespeicherterTisch, letzterStand, tisch, ueben, uebenLaeuft } from "../tisch.js";
+import { uebenBlatt } from "../staerke.js";
 import { scanne } from "../qr.js";
 import { einladungAusScan } from "../einladungScan.js";
 export function start(app) {
@@ -25,7 +26,7 @@ export function start(app) {
         return h("div", { class: "seite" });
     }
     const runden = Object.values(app.sicht).sort((a, b) => a.name.localeCompare(b.name, "de"));
-    const echte = runden.filter((r) => r.id !== uebenRunde);
+    const echte = runden.filter((r) => r.id !== uebenRunde && !r.uebung);
     // Spec 018: eine Hauptaktion oben – zurück an den laufenden Tisch, sonst offenen Abend fortsetzen,
     // sonst Abend beginnen, sonst Runde anlegen.
     const rueckweg = tischRueckweg(app);
@@ -44,12 +45,21 @@ export function start(app) {
     return h("div", { class: "seite" }, filzkopf("Dulle", "Doppelkopf mitschreiben und live spielen, Wizard mitschreiben", { motiv: true, aktionen: h("a", { class: "knopf", href: "#/einstellungen", "data-fokus": "einstellungen" }, "Einstellungen") }), homeHinweis(app), installHinweis(app), meldung(app), h("div", { class: "gruppe", role: "group", "aria-label": "Spielen" }, rueckweg ? h("p", { class: "leise", style: "margin: 0", "data-tisch-hinweis": "" }, rueckweg.text) : null, 
     // Spec 018 (Erstnutzer): Nach „Abend beenden“ ist der Abend noch offen; das steht über dem Knopf.
     !rueckweg && offenerAbend ? h("p", { class: "leise", style: "margin: 0", "data-abend-hinweis": "" }, `${offenerAbend.runde.name}, ${datumKurz(offenerAbend.sitzung.datum)}: noch nicht abgeschlossen.`) : null, !rueckweg && offenePartie ? h("p", { class: "leise", style: "margin: 0", "data-abend-hinweis": "" }, `${offenePartie.runde.name}, Wizard: Spiel ${offenePartie.partie.naechsteNr} von ${offenePartie.partie.rundenZahl}.`) : null, haupt, h("button", {
-        class: "knopf", "data-fokus": "ueben",
-        onclick: async () => { if (vollbildSinnvoll(app.alsApp))
-            vollbildAn(); const f = await ueben(app); if (f)
-            app.melde(f);
-        else
-            app.geheZu("/tisch"); },
+        class: "knopf", "data-fokus": "ueben", ...(uebenLaeuft(app) ? {} : { "aria-haspopup": "dialog" }),
+        onclick: async () => {
+            // Spec 039: Erst die Stärke wählen; ein laufender Übungsabend geht direkt weiter.
+            if (!uebenLaeuft(app)) {
+                app.zeigeBlatt(uebenBlatt(app));
+                return;
+            }
+            if (vollbildSinnvoll(app.alsApp))
+                vollbildAn();
+            const f = await ueben(app);
+            if (f)
+                app.melde(f);
+            else
+                app.geheZu("/tisch");
+        },
     }, "Gegen die KI üben"), 
     // Spec 031: In der installierten App öffnet die Kamera-App Links im Browser, nicht in Dulle. Darum hier selbst scannen.
     // Nicht, solange ein Tisch läuft (auch nicht im Warten vor dem ersten Spiel).

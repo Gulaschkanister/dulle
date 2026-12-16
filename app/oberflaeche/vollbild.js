@@ -1,6 +1,8 @@
 // Spec 017, Nachtrag H (Handy-Test 2026-11-13): Am Handy-Browser nimmt die Kopfzeile des Browsers dem quer gehaltenen
 // Tisch die Höhe. Vollbild (wo der Browser es erlaubt, z. B. Android) und Querformat sperren. Am iPhone erlaubt Safari
 // kein Vollbild für Seiten; dort hilft nur die Installation als App.
+/** Hatte Dulle das Vollbild eingeschaltet (und nicht selbst wieder ausgeschaltet)? */
+let gewuenscht = null;
 /** Kann dieser Browser die Seite im Vollbild zeigen? */
 export function vollbildMoeglich() {
     return typeof document.documentElement.requestFullscreen === "function" && document.fullscreenEnabled !== false;
@@ -23,7 +25,10 @@ export function vollbildSinnvoll(alsApp) {
  * jedem `await` der eigentlichen Aktion. Fehler (abgelehnt, nicht erlaubt) stören nie.
  */
 export function vollbildAn(quer = true) {
-    if (!vollbildMoeglich() || istVollbild())
+    if (!vollbildMoeglich())
+        return;
+    gewuenscht = { quer };
+    if (istVollbild())
         return;
     void document.documentElement.requestFullscreen({ navigationUI: "hide" })
         .then(() => (quer ? querSperren() : undefined))
@@ -35,7 +40,16 @@ export function querSperren() {
         return;
     void (screen.orientation.lock?.("landscape") ?? Promise.resolve()).catch(() => undefined);
 }
+/**
+ * Spec 042: Wer am Tisch das Vollbild verlassen hat (Zurück-Geste, App-Wechsel), bekommt es beim nächsten eigenen Tipp (Karte,
+ * „Nächstes Spiel“) zurück. Nur, wenn Dulle es vorher selbst eingeschaltet hatte; nach `vollbildAus` nicht mehr.
+ */
+export function vollbildZurueck() {
+    if (gewuenscht && !istVollbild())
+        vollbildAn(gewuenscht.quer);
+}
 export function vollbildAus() {
+    gewuenscht = null;
     if (!istVollbild())
         return;
     try {
