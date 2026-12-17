@@ -39,7 +39,10 @@ const PAKET = 300;
 /** Spieler-IDs beim Abgleich: wie die App sie anlegt, nie Namen des Objekt-Prototyps. */
 const SPIELER_ID = /^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]{1,64}$/;
 const ID_PAKET = 2000;
-/** Reine Protokoll-Ereignisse: Sie ändern die Projektion nicht (nur seq), deshalb kein Neu-Projizieren. */
+/**
+ * Reine Protokoll-Ereignisse: Sie ändern die Projektion bis zum Spielende nicht (nur seq), deshalb kein Neu-Projizieren. Die Stiche für
+ * die Statistik (Spec 044) wertet die Projektion erst bei `spielBeendet` aus, und das projiziert ohnehin neu.
+ */
 const NUR_PROTOKOLL = new Set([
     "kartenGegeben", "vorbehalt", "karteGespielt", "angesagt", "stichGewonnen", "armutAntwort", "armutGetauscht", "spielOffengelegt",
     "spielerGetrennt", "spielerZurueck", "geraetGewechselt", "gastgeberGewechselt", "entscheidung", "kiUebernimmt", "kiGibtAb",

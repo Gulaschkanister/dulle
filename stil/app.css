@@ -350,7 +350,12 @@ body .blatt-hintergrund ~ .toast { top: calc(var(--s3) + env(safe-area-inset-top
 .kopfzahl { font: var(--weight-strong) 32px / 1 var(--family-display); font-variant-numeric: tabular-nums; }
 .kennzahlen { display: flex; flex-direction: column; }
 .kennzahl-zeile { display: flex; align-items: baseline; gap: var(--s2); padding: 10px 0; border-bottom: 1px solid var(--line); }
-.kennzahl-wert { flex: none; max-width: 55%; text-align: right; font: var(--weight-strong) 16px var(--family-mono); font-variant-numeric: tabular-nums; }
+.kennzahl-wert { flex: none; max-width: 55%; white-space: pre-line; text-align: right; font: var(--weight-strong) 16px var(--family-mono); font-variant-numeric: tabular-nums; }
+/* Mehrzeilige Werte (Solo je Art, Spec 044): unter dem Titel, je Zeile Name links und Zahl rechts. */
+.kennzahl-zeile.mehrzeilig { flex-wrap: wrap; }
+.kennzahl-zeile.mehrzeilig .kennzahl-wert { flex: 1 0 100%; max-width: none; white-space: normal; text-align: left; font: var(--weight-regular) var(--size-body) var(--family); }
+.kennzahl-teil { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); padding-top: var(--s1); }
+.kennzahl-teil .zahl { flex: none; font-weight: var(--weight-strong); }
 a.endstand-zeile:hover .name { text-decoration: underline; }
 
 /* Karten (Spec 011). Kartenpapier bleibt im dunklen Modus hell, wie echte Karten. */
@@ -689,3 +694,15 @@ button.spielart-solo::after { content: ""; position: absolute; inset: -12px -4px
 .gegner.mit-avatar > .avatar { position: absolute; left: 0; top: 2px; box-shadow: 0 0 0 2px rgb(233 241 236 / .6); }
 .gegner.rechts.mit-avatar { padding-left: 0; padding-right: 40px; }
 .gegner.rechts.mit-avatar > .avatar { left: auto; right: 0; }
+
+/* Spec 044: Punkteverlauf im Spielerprofil (Linie ohne Bibliothek). */
+.verlauf { margin: 0; display: flex; flex-direction: column; gap: var(--s1); padding: 10px 0; border-bottom: 1px solid var(--line); }
+.verlauf-flaeche { position: relative; max-width: 520px; }
+.verlauf-linie { display: block; width: 100%; height: auto; overflow: visible; }
+.verlauf-linie .null { stroke: var(--ink-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.verlauf-linie .linie { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.verlauf-linie .punkt { fill: var(--accent); }
+.verlauf-null { position: absolute; right: 0; transform: translateY(-50%); font-size: var(--size-small); }
+/* Erstes und letztes Datum unter dem ersten und letzten Punkt (die Linie endet 48 von 320 Einheiten vor dem Rand). */
+.verlauf-achse { display: flex; justify-content: space-between; max-width: 520px; box-sizing: border-box; padding-right: 15%; font-size: var(--size-small); }
+.verlauf-wert { position: absolute; right: 0; transform: translateY(-50%); font-weight: var(--weight-strong); font-variant-numeric: tabular-nums; }

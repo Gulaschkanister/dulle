@@ -1,7 +1,7 @@
 // Service Worker (Spec 001): speichert alle App-Dateien und liefert sie offline aus.
 // VERSION und DATEIEN setzt werkzeuge/bauen.mjs beim Bauen ein.
 
-const VERSION = "0.1.0-29cabc729c";
+const VERSION = "0.1.0-37f1a31e68";
 const DATEIEN = [
   "./",
   "./app/kern/abrechnung.js",
@@ -15,7 +15,12 @@ const DATEIEN = [
   "./app/kern/kartensatz.js",
   "./app/kern/katalog.js",
   "./app/kern/kennzahlen/ansagenGehalten.js",
+  "./app/kern/kennzahlen/ansagequote.js",
+  "./app/kern/kennzahlen/armut.js",
   "./app/kern/kennzahlen/bestePaarung.js",
+  "./app/kern/kennzahlen/ersteDulle.js",
+  "./app/kern/kennzahlen/fuechse.js",
+  "./app/kern/kennzahlen/gegenDieAnsage.js",
   "./app/kern/kennzahlen/geldBilanz.js",
   "./app/kern/kennzahlen/gewinnquote.js",
   "./app/kern/kennzahlen/hochzeiten.js",
@@ -24,8 +29,10 @@ const DATEIEN = [
   "./app/kern/kennzahlen/reKontra.js",
   "./app/kern/kennzahlen/siegesserie.js",
   "./app/kern/kennzahlen/soloBilanz.js",
+  "./app/kern/kennzahlen/soloJeArt.js",
   "./app/kern/kennzahlen/spiele.js",
   "./app/kern/kennzahlen/typen.js",
+  "./app/kern/kennzahlen/verlauf.js",
   "./app/kern/ki/gut.js",
   "./app/kern/ki/notfall.js",
   "./app/kern/ki/staerke.js",

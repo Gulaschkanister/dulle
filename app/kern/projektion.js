@@ -111,6 +111,33 @@ function projiziereRunde(rundeId, ereignisse) {
     }
     return runde;
 }
+/**
+ * Spec 044: Stiche und Armer eines live gespielten Spiels mit Spieler-Schlüsseln. Stiche nur, wenn alle vollständig sind (vier
+ * Karten, ein Gewinner, 10 oder 12 Stiche); beides nur, wenn das Protokoll nicht gestört ist und die Plätze genau die Spieler in
+ * `punkte` ergeben (lieber keine Daten als falsche).
+ */
+function liveDetails(p, plaetze, d) {
+    if (!p || p.gestoert)
+        return {};
+    const wer = new Map(plaetze.map((pl) => [pl.platz, platzSchluessel(pl)]));
+    const schluessel = [...wer.values()].sort();
+    const imSpiel = Object.keys(d.punkte).sort();
+    if (wer.size !== 4 || schluessel.join("|") !== imSpiel.join("|"))
+        return {};
+    const armer = p.armer !== undefined ? wer.get(p.armer) : undefined;
+    const anzahl = p.karten.size;
+    if (anzahl !== 10 && anzahl !== 12)
+        return armer ? { armer } : {};
+    const stiche = [];
+    for (let i = 1; i <= anzahl; i++) {
+        const karten = p.karten.get(i);
+        const g = p.gewinner.get(i);
+        if (!karten || karten.length !== 4 || g === undefined || new Set(karten.map((k) => k.platz)).size !== 4)
+            return armer ? { armer } : {};
+        stiche.push({ karten: karten.map((k) => ({ wer: wer.get(k.platz), karte: k.karte })), gewinner: wer.get(g) });
+    }
+    return { stiche, ...(armer ? { armer } : {}) };
+}
 function projiziereSitzung(sitzungId, ereignisse, aufloesen, runde) {
     const sortiert = [...ereignisse].sort(nachSeq);
     let sitzung;
@@ -119,6 +146,14 @@ function projiziereSitzung(sitzungId, ereignisse, aufloesen, runde) {
     // Stellvertretungen durch die KI: von Spiel bis Spiel (beide einschließlich), offen bis zum Ende des Abends.
     const kiAb = new Map();
     const kiSpanne = [];
+    // Spec 044: Protokoll eines live gespielten Spiels, je Spielnummer; ausgewertet erst bei `spielBeendet`.
+    const protokoll = new Map();
+    const protokollVon = (nr) => {
+        let p = protokoll.get(nr);
+        if (!p)
+            protokoll.set(nr, (p = { karten: new Map(), gewinner: new Map() }));
+        return p;
+    };
     for (const e of sortiert) {
         if (!wirdAusgewertet(e)) {
             runde.unbekannt++;
@@ -142,6 +177,10 @@ function projiziereSitzung(sitzungId, ereignisse, aufloesen, runde) {
         switch (b.typ) {
             case "plaetzeGeaendert":
                 sitzung.plaetze = b.daten.plaetze;
+                // Spec 044: Gilt der Wechsel schon für ein Spiel mit gespielten Karten, passen die Plätze dort nicht mehr zu allen Karten.
+                for (const [nr, p] of protokoll)
+                    if (nr >= b.daten.abSpiel && p.karten.size > 0)
+                        p.gestoert = true;
                 if (sitzung.plaetze.some((p) => p.art === "ki"))
                     sitzung.kiPlatz = true;
                 break;
@@ -189,12 +228,46 @@ function projiziereSitzung(sitzungId, ereignisse, aufloesen, runde) {
             case "sitzungVerworfen":
                 sitzung.verworfen = b.daten.verworfen;
                 break;
+            case "kartenGegeben":
+                // Neu gegeben: Was vorher zu dieser Nummer gespielt wurde, gilt nicht mehr.
+                protokoll.delete(b.daten.spielNr);
+                break;
+            case "karteGespielt": {
+                const d = b.daten;
+                const k = protokollVon(d.spielNr).karten;
+                const stich = k.get(d.stich);
+                if (stich)
+                    stich.push({ platz: d.platz, karte: d.karte });
+                else
+                    k.set(d.stich, [{ platz: d.platz, karte: d.karte }]);
+                break;
+            }
+            case "platzUebernommen": {
+                // Ein Ersatz nach der ersten Karte: Die Karten davor spielte jemand anderes. Lieber keine Stiche als falsch zugeordnete.
+                // Vor der ersten Karte (z. B. in der Vorbehaltsrunde) spielt der Ersatz alle Karten; die Stiche bleiben (Prüfer 044).
+                const p = protokoll.get(b.daten.spielNr);
+                if (p && p.karten.size > 0)
+                    p.gestoert = true;
+                break;
+            }
+            case "stichGewonnen": {
+                const d = b.daten;
+                protokollVon(d.spielNr).gewinner.set(d.stich, d.platz);
+                break;
+            }
+            case "armutGetauscht":
+                protokollVon(b.daten.spielNr).armer = b.daten.armer;
+                break;
             case "spielEingetragen":
             case "spielBeendet":
             case "spielKorrigiert": {
                 const d = b.daten;
                 const vorher = spiele.get(d.nr);
-                spiele.set(d.nr, { nr: d.nr, daten: d, korrigiert: b.typ === "spielKorrigiert" || (vorher?.korrigiert ?? false), verworfen: vorher?.verworfen ?? false });
+                const neu = { nr: d.nr, daten: d, korrigiert: b.typ === "spielKorrigiert" || (vorher?.korrigiert ?? false), verworfen: vorher?.verworfen ?? false };
+                // Spec 044: Stiche nur am live beendeten Spiel; eine Korrektur passt nicht mehr zu ihnen und lässt sie weg.
+                if (b.typ === "spielBeendet" && d.eingabe === "direkt")
+                    Object.assign(neu, liveDetails(protokoll.get(d.nr), sitzung.plaetze, d));
+                spiele.set(d.nr, neu);
                 if (b.typ !== "spielKorrigiert")
                     letzteHandlung = { art: "spiel", nr: d.nr, vorhand: d.vorhand };
                 break;

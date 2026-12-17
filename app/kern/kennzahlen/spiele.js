@@ -12,6 +12,8 @@ export function statSpiele(runde, zeitraum = "alle", heute = new Date().toISOStr
         sitzungId: s.id, datum: s.datum, nr: sp.nr, daten: aufgeloest(sp.daten, ziel),
         ...(s.abgeschlossen && s.punktwertCent ? { punktwertCent: s.punktwertCent } : {}),
         ...(s.mitKi.includes(sp.nr) ? { mitKi: true } : {}),
+        ...(sp.stiche && !sp.korrigiert ? { stiche: sp.stiche.map((st) => ({ karten: st.karten.map((k) => ({ wer: ziel(k.wer), karte: k.karte })), gewinner: ziel(st.gewinner) })) } : {}),
+        ...(sp.armer && !sp.korrigiert ? { armer: ziel(sp.armer) } : {}),
     })));
 }
 function aufgeloest(d, ziel) {
@@ -30,7 +32,7 @@ function aufgeloest(d, ziel) {
 }
 /** Spiele, bei denen der Spieler am Tisch saß. */
 export function spieleVon(spiele, spielerId) {
-    return spiele.filter((s) => spielerId in s.daten.punkte);
+    return spiele.filter((s) => Object.hasOwn(s.daten.punkte, spielerId));
 }
 export function hatGewonnen(s, spielerId) {
     return s.daten.gewinner.includes(spielerId);
@@ -53,5 +55,20 @@ export function istSolo(s) {
 /** Prozent ohne Nachkommastellen, „61 %“. */
 export function prozent(teil, ganz) {
     return ganz === 0 ? "–" : `${Math.round((100 * teil) / ganz)} %`;
+}
+/** Spec 044: Ansagen sind bekannt (Rechner oder live gespielt) und die Re-Partei steht fest. */
+export function kenntAnsagen(s) {
+    return s.daten.eingabe !== "schnell" && Array.isArray(s.daten.ansagen) && (s.daten.re?.length ?? 0) > 0;
+}
+/** Spec 044: Partei des Spielers, wenn die Re-Partei bekannt ist. */
+export function parteiVon(s, spielerId) {
+    if (!s.daten.re || s.daten.re.length === 0)
+        return null;
+    return s.daten.re.includes(spielerId) ? "re" : "kontra";
+}
+/** Spec 044: Karte ohne Kennung der Kopie, z. B. `karo-A-2` → `karo-A`. */
+export function kartenArt(karte) {
+    const i = karte.lastIndexOf("-");
+    return i < 0 ? karte : karte.slice(0, i);
 }
 //# sourceMappingURL=spiele.js.map

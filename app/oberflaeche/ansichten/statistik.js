@@ -1,6 +1,6 @@
 // Statistik der Runde und Spielerprofil (Spec 004, Mockup „Profil und Statistik“).
 // Alle Werte kommen aus dem Kennzahlen-Katalog im Kern; hier wird nur angezeigt.
-import { basisText, KENNZAHLEN, spieleVon, statSpiele } from "../../kern/kennzahlen/index.js";
+import { basisText, KENNZAHLEN, punkteVerlauf, spieleVon, statSpiele } from "../../kern/kennzahlen/index.js";
 import { gewinnquote } from "../../kern/kennzahlen/gewinnquote.js";
 import { punkteGesamt } from "../../kern/kennzahlen/punkteGesamt.js";
 import { zusammenfuehrungenAus } from "../../kern/projektion.js";
@@ -98,14 +98,59 @@ export function spielerProfil(app, teile) {
         ? h("p", { class: "leer" }, "Noch keine Spiele in diesem Zeitraum.")
         : [
             h("div", { class: "kopfzahlen" }, kopfzahlen.map(({ k, e }) => h("div", { "data-kennzahl": k.id }, h("div", { class: "kopfzahl" }, k.format(e.wert, name)), h("div", { class: "leise" }, k.id === "geld-bilanz" ? `${k.titel} · ${basisText(e.basis, eigene.length)}` : k.titel)))),
-            h("div", { class: "kennzahlen", role: "list" }, liste.map(({ k, e }) => h("div", { class: "kennzahl-zeile", role: "listitem", "data-kennzahl": k.id }, h("div", { style: "flex-grow: 1; min-width: 0" }, h("div", {}, k.titel), h("div", { class: "leise", style: "font-size: 13px" }, e ? [basisText(e.basis, eigene.length), k.hinweis?.(e.wert) ? ` · ${k.hinweis(e.wert)}` : ""] : "noch keine Daten")), h("div", { class: "kennzahl-wert" }, e ? k.format(e.wert, name) : "–")))),
-            h("p", { class: "leise", style: "margin: 0; font-size: 13px" }, "Werte mit weniger Spielen stammen nur aus dem Rechner. Spiele, die nur mit Punkten eingetragen wurden, kennen keine Ansagen."),
+            verlaufBild(punkteVerlauf(spiele, id)),
+            h("div", { class: "kennzahlen", role: "list" }, liste.map(({ k, e }) => {
+                const text = e ? k.format(e.wert, name) : "–";
+                // UI 044 Runde 2: Mehrzeilige Werte (Solo je Art) stehen unter dem Titel, je Zeile Name links und Zahl rechts,
+                // damit lange Namen wie „Stille Hochzeit“ im Hochformat nicht mitten in der Zeile umbrechen.
+                // Bei „Solo je Art“ immer, auch mit nur einer Art (UI 044 Runde 3: „Stille Hochzeit 1 von 1“ passt nicht in die Spalte).
+                const zeilen = text.split("\n");
+                const alsListe = !!e && (zeilen.length > 1 || k.id === "solo-je-art");
+                return h("div", { class: alsListe ? "kennzahl-zeile mehrzeilig" : "kennzahl-zeile", role: "listitem", "data-kennzahl": k.id }, h("div", { style: "flex-grow: 1; min-width: 0" }, h("div", {}, k.titel), h("div", { class: "leise", style: "font-size: 13px" }, e ? [basisText(e.basis, eigene.length), k.hinweis?.(e.wert) ? ` · ${k.hinweis(e.wert)}` : ""] : "noch keine Daten")), alsListe
+                    ? h("div", { class: "kennzahl-wert" }, zeilen.map((z) => {
+                        const m = /^(.*) (\d+ von \d+)$/.exec(z);
+                        return h("div", { class: "kennzahl-teil" }, m ? [h("span", {}, m[1]), " ", h("span", { class: "zahl" }, m[2])] : z);
+                    }))
+                    : h("div", { class: "kennzahl-wert" }, text));
+            })),
+            h("p", { class: "leise", style: "margin: 0; font-size: 13px" }, "Nicht jede Zeile zählt alle Spiele: Ansagen kennen nur Spiele aus dem Rechner und live gespielte, Füchse und Dulle nur live gespielte."),
         ], enthaelt.length > 0
         ? h("div", { class: "gruppe", style: "gap: 4px" }, enthaelt.map(([zid, z]) => h("div", { class: "zeile" }, h("span", { class: "leise", style: "flex-grow: 1" }, `enthält ${name(z.von)}`), h("button", {
             class: "knopf text", style: "min-height: 44px",
             onclick: () => void app.speichere("zusammenfuehrungAufgehoben", { zusammenfuehrung: zid }, { runde: r.id }),
         }, "Aufheben"))))
         : null, h("div", { class: "dehnen" }), h("div", { class: "hinweis info", role: "note" }, h("div", {}, `Auf diesem Gerät: ${spieleVon(statSpiele(r), id).length} Spiele von ${spieler.name}. `, zuletzt ? `Zuletzt gesichert ${datumKurz(zuletzt)}${ungesicherte > 0 ? `, ${ungesicherte} Spiele seitdem` : ""}.` : "Noch nie gesichert.", " Abgleich mit anderen Handys kommt später.")), h("div", { class: "zeile", style: "flex-wrap: wrap; gap: 8px 20px" }, h("button", { class: "knopf text", "data-fokus": "name-aendern", onclick: () => app.zeigeBlatt(spielerBlatt(app, r, id)) }, "Name ändern"), h("button", { class: "knopf text", "data-fokus": "zusammenfuehren", onclick: () => app.zeigeBlatt(zusammenfuehrenBlatt(app, r, id)) }, "Doppeltes Profil zusammenführen")));
+}
+// ---------- Spec 044: Punkteverlauf ----------
+const SVG = "http://www.w3.org/2000/svg";
+const vorzeichen = (w) => (w > 0 ? `+${w}` : w < 0 ? `−${-w}` : "0");
+/** Linie der Summe nach jedem Abend, erst ab zwei Abenden. Ohne Bibliothek: ein SVG mit Nulllinie und beschriftetem letztem Wert. */
+function verlaufBild(verlauf) {
+    if (verlauf.length < 2)
+        return null;
+    const B = 320, H = 120, RAND = 8, RECHTS = 48;
+    const werte = [0, ...verlauf.map((v) => v.summe)];
+    const min = Math.min(...werte), max = Math.max(...werte);
+    const spanne = max - min || 1;
+    const x = (i) => RAND + (i * (B - RAND - RECHTS)) / (verlauf.length - 1);
+    const y = (w) => RAND + ((max - w) * (H - 2 * RAND)) / spanne;
+    const el = (name, attr) => {
+        const e = document.createElementNS(SVG, name);
+        for (const [k, v] of Object.entries(attr))
+            e.setAttribute(k, v);
+        return e;
+    };
+    const svg = el("svg", { viewBox: `0 0 ${B} ${H}`, class: "verlauf-linie", "aria-hidden": "true" });
+    svg.append(el("line", { x1: String(RAND), x2: String(B - RECHTS), y1: String(y(0)), y2: String(y(0)), class: "null" }));
+    svg.append(el("polyline", { points: verlauf.map((v, i) => `${x(i).toFixed(1)},${y(v.summe).toFixed(1)}`).join(" "), class: "linie" }));
+    const letzter = verlauf.at(-1);
+    svg.append(el("circle", { cx: x(verlauf.length - 1).toFixed(1), cy: y(letzter.summe).toFixed(1), r: "4", class: "punkt" }));
+    const text = `Punkteverlauf über ${verlauf.length} Abende: von ${vorzeichen(verlauf[0].summe)} am ${datumKurz(verlauf[0].datum)} bis ${vorzeichen(letzter.summe)} am ${datumKurz(letzter.datum)}.`;
+    return h("figure", { class: "verlauf", role: "img", "aria-label": text, "data-kennzahl": "punkte-verlauf" }, h("figcaption", { class: "zeile" }, h("span", { style: "flex-grow: 1" }, "Punkteverlauf"), h("span", { class: "leise" }, `${verlauf.length} Abende`)), h("div", { class: "verlauf-flaeche" }, svg, h("span", { class: "verlauf-wert", style: `top: ${((y(letzter.summe) / H) * 100).toFixed(1)}%` }, vorzeichen(letzter.summe)), 
+    // Die Nulllinie bekommt ihre „0“, außer der letzte Wert steht so nah daran, dass sich beide überdecken würden.
+    Math.abs(y(0) - y(letzter.summe)) >= 16
+        ? h("span", { class: "verlauf-null leise", style: `top: ${((y(0) / H) * 100).toFixed(1)}%` }, "0")
+        : null), h("div", { class: "verlauf-achse leise" }, h("span", {}, datumKurz(verlauf[0].datum)), h("span", {}, datumKurz(letzter.datum))));
 }
 // ---------- Spec 026: Wizard ----------
 const prozent = (q) => (q === null ? "–" : `${Math.round(q * 100)} %`);

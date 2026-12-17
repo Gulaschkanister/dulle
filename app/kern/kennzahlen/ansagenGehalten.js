@@ -1,11 +1,11 @@
-import { hatGewonnen, spieleVon } from "./spiele.js";
-/** Hat die eigene Partei angesagt, hat sie dann gewonnen? Nur Rechner-Spiele kennen Ansagen. */
+import { hatGewonnen, kenntAnsagen, spieleVon } from "./spiele.js";
+/** Hat die eigene Partei angesagt, hat sie dann gewonnen? Rechner und (Spec 044) live gespielte Spiele kennen Ansagen. */
 export const ansagenGehalten = {
     id: "ansagen-gehalten",
     titel: "Ansagen gehalten",
     braucht: ["ansagen", "re", "gewinner"],
     berechne(spiele, id) {
-        const mitAnsagen = spieleVon(spiele, id).filter((s) => s.daten.eingabe === "rechner" && s.daten.ansagen && s.daten.re);
+        const mitAnsagen = spieleVon(spiele, id).filter(kenntAnsagen);
         if (mitAnsagen.length === 0)
             return null;
         let angesagt = 0;
